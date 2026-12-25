@@ -71,3 +71,7 @@ for a drop within 1.5 km; this overrides strict nearest-first).
 built on real order data. With a key, the model calls `get_order_status`, and an answer that claims a wrong
 status is replaced by the template (a phrase check, so not exhaustive).
 Ops: `GET /api/admin/delays` classifies delay reasons.
+
+# tomato_dispatch
+Food delivery dispatch backend: assigns riders in real time, prevents double assignment, and streams live tracking with ETA.
+
