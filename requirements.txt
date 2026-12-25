@@ -1,0 +1,5 @@
+starlette==1.7.0
+uvicorn==0.54.0
+sse-starlette==3.4.11
+pydantic==2.13.5
+PyJWT==2.15.0
