@@ -7,9 +7,14 @@ const { asyncRoute } = require('../utils');
 const router = express.Router();
 
 router.post('/eval/actors', asyncRoute(async (req, res) => {
-  const { riders: riderCount, restaurants: restaurantCount, customers: customerCount, near, rider_capacity: capacity = 2 } = req.body || {};
+  const { riders: riderCount, restaurants: restaurantCount, customers: customerCount, near, customer, rider_capacity: capacity = 2 } = req.body || {};
   if (![riderCount, restaurantCount, customerCount].every((n) => Number.isInteger(n) && n > 0 && n <= 100) || !Number.isFinite(Number(capacity)) || Number(capacity) <= 0) {
     return res.status(400).json({ error: 'riders, restaurants, customers must be integers from 1 to 100; capacity must be positive' });
+  }
+  if (customer !== undefined && (!customer || typeof customer.name !== 'string' || !customer.name.trim() || customer.name.length > 255 ||
+      typeof customer.email !== 'string' || !customer.email.trim() || customer.email.length > 255 ||
+      typeof customer.phone !== 'string' || !customer.phone.trim() || customer.phone.length > 20)) {
+    return res.status(400).json({ error: 'customer must include a name, email, and phone within supported lengths' });
   }
   const baseLat = Number(near?.lat ?? 40.7128); const baseLng = Number(near?.lng ?? -74.0060);
   if (baseLat < -90 || baseLat > 90 || baseLng < -180 || baseLng > 180) return res.status(400).json({ error: 'Invalid near coordinates' });
@@ -32,7 +37,13 @@ router.post('/eval/actors', asyncRoute(async (req, res) => {
     }
     for (let i = 0; i < customerCount; i++) {
       const id = uuidv4();
-      await client.query('INSERT INTO customers(id,name,email,phone) VALUES($1,$2,$3,$4)', [id, `Test Customer ${i + 1}`, `customer${i + 1}@test.local`, `555-${String(5000 + i).padStart(4, '0')}`]);
+      const details = i === 0 && customer;
+      await client.query('INSERT INTO customers(id,name,email,phone) VALUES($1,$2,$3,$4)', [
+        id,
+        details ? customer.name.trim() : `Test Customer ${i + 1}`,
+        details ? customer.email.trim() : `customer${i + 1}@test.local`,
+        details ? customer.phone.trim() : `555-${String(5000 + i).padStart(4, '0')}`,
+      ]);
       result.customers.push({ id, token: `customer_token_${id}` });
     }
     await client.query('COMMIT');

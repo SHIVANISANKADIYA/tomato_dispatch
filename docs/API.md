@@ -20,4 +20,4 @@ Swagger UI is served at `http://localhost:3000/docs`; the machine-readable OpenA
 
 Other routes: `GET /api/orders/:id`, `POST /api/orders/:id/status`, `GET /api/orders/:id/track` (SSE), `POST /api/riders/:id/location`, `GET /api/riders/:id/offers`, `POST /api/riders/:id/offers/:offerId/accept`, and `POST /api/payments/webhook`.
 
-The test actor route is available only if `ENABLE_TEST_HOOK=true`. The local Compose file enables it for development; turn it off before any public deployment.
+The test actor route is available only if `ENABLE_TEST_HOOK=true`. It accepts an optional `customer` object with `name`, `email`, and `phone`, used by the storefront demo checkout. The local Compose file enables it for development; turn it off before any public deployment.

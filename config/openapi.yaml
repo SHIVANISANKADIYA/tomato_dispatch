@@ -209,6 +209,14 @@ paths:
                 restaurants: { type: integer, minimum: 1, maximum: 100 }
                 customers: { type: integer, minimum: 1, maximum: 100 }
                 rider_capacity: { type: number, default: 2 }
+                customer:
+                  type: object
+                  description: Optional contact details for the first created demo customer.
+                  required: [name, email, phone]
+                  properties:
+                    name: { type: string, maxLength: 255 }
+                    email: { type: string, maxLength: 255 }
+                    phone: { type: string, maxLength: 20 }
                 near:
                   type: object
                   properties:
