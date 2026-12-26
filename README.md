@@ -105,3 +105,14 @@ Rider location pings are kept in Redis GEO and expire from availability after 60
 Authenticated clients can subscribe at /api/orders/{id}/track; status and rider-location events include a recalculated ETA when a rider is assigned. POST /api/support/ask answers using a database order-facts tool and only reports fields present in the order. Admins can query /api/support/delays and store a classification with /api/support/orders/{id}/classify-delay.
 
 Set WEBHOOK_SECRET (or PAYMENT_WEBHOOK_SECRET) to the same secret used by the mock payment sender. Payment webhook bodies must include the order total in integer cents, and signatures cover the exact raw request bytes.
+
+
+## Dispatch integration verification
+
+Start the Compose stack with docker compose up -d --build, then run the race integration test with npm run test:integration. It uses the local ENABLE_TEST_HOOK endpoint to create isolated actors, races idempotent order creation, fills two riders to capacity, and retries concurrent offer acceptance.
+
+The 200-order / 100-rider simulator targets the Node API on port 3000 by default:
+
+    python scripts/simulate.py
+
+Use python scripts/simulate.py --orders 4 --riders 2 --duration 2 for a short run. The simulator uses the local Compose webhook secret by default; set WEBHOOK_SECRET if the API is configured with another value.

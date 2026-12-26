@@ -1,145 +1,219 @@
-"""Load simulator: moving riders, orders paid through the signed webhook, then delivered.
-Needs the server running with EVAL_MODE=1.
+"""Load simulator for the current Node API (defaults: 200 orders and 100 moving riders).
 
-  python scripts/simulate.py --url http://127.0.0.1:8000 --orders 200 --riders 100 --duration 120
+Start Docker Compose first, then run:
+  python scripts/simulate.py
+Quick run:
+  python scripts/simulate.py --orders 4 --riders 2 --duration 2
 """
 import argparse
 import hashlib
 import hmac
 import json
+import os
 import random
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-p = argparse.ArgumentParser()
-p.add_argument("--url", default="http://127.0.0.1:8000")
-p.add_argument("--secret", default="whsec_aiopen_r2_test")
-p.add_argument("--orders", type=int, default=200)
-p.add_argument("--riders", type=int, default=100)
-p.add_argument("--duration", type=float, default=120)
-p.add_argument("--capacity", type=int, default=2)
-a = p.parse_args()
-
-local = threading.local()
-
-
-def call(method, path, token=None, **kw):
-    if not hasattr(local, "s"):
-        local.s = requests.Session()
-    headers = kw.pop("headers", {})
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return local.s.request(method, a.url + path, headers=headers, timeout=20, **kw)
-
-
+parser = argparse.ArgumentParser()
+parser.add_argument("--url", default=os.environ.get("TEST_API_URL", "http://127.0.0.1:3000"))
+parser.add_argument("--secret", default=os.environ.get("WEBHOOK_SECRET", "local-development-secret-change-me"))
+parser.add_argument("--orders", type=int, default=200)
+parser.add_argument("--riders", type=int, default=100)
+parser.add_argument("--duration", type=float, default=120, help="seconds over which to place orders")
+parser.add_argument("--capacity", type=int, default=2)
+parser.add_argument("--timeout", type=float, default=180, help="maximum seconds to wait for deliveries")
+args = parser.parse_args()
+base = args.url.rstrip("/")
 near = {"lat": 17.44, "lng": 78.38}
-actors = call("POST", "/api/eval/actors", json={
-    "riders": a.riders, "restaurants": 10, "customers": 20, "near": near, "rider_capacity": a.capacity}).json()
-riders, restaurants, customers = actors["riders"], actors["restaurants"], actors["customers"]
-
 lock = threading.Lock()
-assigned = {}            # order_id -> set of riders whose accept succeeded
-held = {r["id"]: set() for r in riders}
-peak = {r["id"]: 0 for r in riders}
-ready_at, assign_delay, errors, delivered = {}, [], [], set()
 stop = threading.Event()
+errors = []
+assigned = {}
+held = {}
+peak = {}
+delivered = set()
+ready_at = {}
+assignment_delays = []
+sessions = threading.local()
 
 
-def check(res, what):
-    if res.status_code >= 400:
+def session():
+    if not hasattr(sessions, "http"):
+        sessions.http = requests.Session()
+    return sessions.http
+
+
+def request(method, path, token=None, **kwargs):
+    headers = kwargs.pop("headers", {})
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return session().request(method, base + path, headers=headers, timeout=20, **kwargs)
+
+
+def check(response, label, expected=(200, 201)):
+    if response.status_code not in expected:
         with lock:
-            errors.append((what, res.status_code, res.text[:200]))
-    return res
+            errors.append((label, response.status_code, response.text[:250]))
+        return False
+    return True
 
 
-def rider_loop(r):
-    lat = near["lat"] + random.uniform(-0.01, 0.01)
-    lng = near["lng"] + random.uniform(-0.01, 0.01)
-    jobs = {}  # order_id -> time of next step, state
+if not 1 <= args.riders <= 100 or args.orders < 1 or args.capacity < 1:
+    raise SystemExit("riders must be 1..100; orders and capacity must be positive")
+health = request("GET", "/health")
+if not health.ok:
+    raise SystemExit("API is not healthy at " + base)
+actors_response = request("POST", "/api/eval/actors", json={
+    "riders": args.riders,
+    "restaurants": min(10, args.riders),
+    "customers": min(100, max(20, args.orders)),
+    "near": near,
+    "rider_capacity": args.capacity,
+})
+if not check(actors_response, "create-actors", (201,)):
+    raise SystemExit("Could not create simulator actors")
+actors = actors_response.json()
+riders, restaurants, customers = actors["riders"], actors["restaurants"], actors["customers"]
+riders_by_restaurant = {}
+for index, rider in enumerate(riders):
+    restaurant = restaurants[index % len(restaurants)]
+    riders_by_restaurant.setdefault(restaurant["id"], []).append(rider)
+    held[rider["id"]] = set()
+    peak[rider["id"]] = 0
+
+
+def pay(order):
+    event = {"id": "sim-" + uuid.uuid4().hex, "type": "payment.succeeded",
+             "data": {"order_id": order["id"], "amount": order["total"]}}
+    raw = json.dumps(event, separators=(",", ":")).encode()
+    timestamp = int(time.time())
+    signature = hmac.new(args.secret.encode(), str(timestamp).encode() + b"." + raw, hashlib.sha256).hexdigest()
+    return request("POST", "/api/payments/webhook", data=raw,
+                   headers={"Content-Type": "application/json", "X-Signature": "t=" + str(timestamp) + ",v1=" + signature})
+
+
+def place(index):
+    customer = customers[index % len(customers)]
+    restaurant = restaurants[index % len(restaurants)]
+    payload = {
+        "restaurant_id": restaurant["id"],
+        "items": [{"name": "simulated meal", "quantity": 1, "price": 250}],
+        "delivery_address": "Simulation address " + str(index),
+        "lat": near["lat"] + random.uniform(-0.006, 0.006),
+        "lng": near["lng"] + random.uniform(-0.006, 0.006),
+        "total": 250,
+    }
+    created = request("POST", "/api/orders", customer["token"],
+                      headers={"Idempotency-Key": "sim-" + str(uuid.uuid4())}, json=payload)
+    if not check(created, "create", (201,)):
+        return None
+    order = created.json()
+    if not check(pay(order), "payment"):
+        return None
+    for status in ("assigned", "ready"):
+        if status == "ready":
+            with lock:
+                ready_at[order["id"]] = time.time()
+        response = request("POST", "/api/orders/" + order["id"] + "/status",
+                           restaurant["token"], json={"status": status})
+        if not check(response, status):
+            return None
+    return {"order": order, "customer": customer, "restaurant": restaurant}
+
+
+def rider_loop(rider):
+    jobs = {}
+    lat = near["lat"] + random.uniform(-0.004, 0.004)
+    lng = near["lng"] + random.uniform(-0.004, 0.004)
     last_ping = 0
+    seen = set()
     while not stop.is_set():
         try:
             if time.time() - last_ping >= 5:
                 lat += random.uniform(-0.0003, 0.0003)
                 lng += random.uniform(-0.0003, 0.0003)
-                check(call("POST", f"/api/riders/{r['id']}/location", r["token"], json={"lat": lat, "lng": lng}),
-                      "ping")
+                response = request("POST", "/api/riders/" + rider["id"] + "/location",
+                                   rider["token"], json={"lat": lat, "lng": lng})
+                check(response, "location-ping")
                 last_ping = time.time()
-            for offer in call("GET", f"/api/riders/{r['id']}/offers", r["token"]).json()["offers"]:
-                res = call("POST", f"/api/riders/{r['id']}/offers/{offer['offer_id']}/accept", r["token"])
-                if res.status_code == 200:
-                    oid = offer["order_id"]
+            offers_response = request("GET", "/api/riders/" + rider["id"] + "/offers", rider["token"])
+            if offers_response.ok:
+                for offer in offers_response.json()["offers"]:
+                    if offer["offer_id"] in seen:
+                        continue
+                    accepted = request("POST", "/api/riders/" + rider["id"] + "/offers/" + offer["offer_id"] + "/accept",
+                                       rider["token"], json={})
+                    if accepted.status_code == 409:
+                        continue
+                    if not check(accepted, "accept-offer"):
+                        continue
+                    seen.add(offer["offer_id"])
                     with lock:
-                        assigned.setdefault(oid, set()).add(r["id"])
-                        held[r["id"]].add(oid)
-                        peak[r["id"]] = max(peak[r["id"]], len(held[r["id"]]))
-                        assign_delay.append(time.time() - ready_at.get(oid, time.time()))
-                    jobs[oid] = [time.time() + random.uniform(3, 8), "PICKED_UP"]
-                elif res.status_code != 409:  # 409 = lost a race or timed out: expected
-                    check(res, "accept")
-            for oid, (when, step) in list(jobs.items()):
-                if time.time() < when:
+                        previous = assigned.get(offer["order_id"])
+                        if previous and previous != rider["id"]:
+                            errors.append(("double-assignment", 409, offer["order_id"]))
+                        assigned[offer["order_id"]] = rider["id"]
+                        held[rider["id"]].add(offer["order_id"])
+                        peak[rider["id"]] = max(peak[rider["id"]], len(held[rider["id"]]))
+                        assignment_delays.append(time.time() - ready_at.get(offer["order_id"], time.time()))
+                    jobs[offer["order_id"]] = [time.time() + random.uniform(2, 5), "picked_up", rider]
+            now = time.time()
+            for order_id, (due, status, owner) in list(jobs.items()):
+                if now < due:
                     continue
-                if step == "DELIVERED":
-                    with lock:  # released before the server can hand out the next order
-                        held[r["id"]].discard(oid)
-                res = check(call("POST", f"/api/orders/{oid}/status", r["token"], json={"status": step}), step)
-                if step == "PICKED_UP" and res.ok:
-                    jobs[oid] = [time.time() + random.uniform(5, 12), "DELIVERED"]
+                response = request("POST", "/api/orders/" + order_id + "/status",
+                                   owner["token"], json={"status": status})
+                if not check(response, "advance-order"):
+                    jobs.pop(order_id, None)
+                    continue
+                if status == "picked_up":
+                    jobs[order_id] = [now + random.uniform(3, 8), "delivered", owner]
                 else:
-                    del jobs[oid]
                     with lock:
-                        delivered.add(oid)
-        except requests.RequestException as e:
+                        delivered.add(order_id)
+                        held[owner["id"]].discard(order_id)
+                    jobs.pop(order_id, None)
+        except requests.RequestException as error:
             with lock:
-                errors.append(("rider", 0, str(e)[:200]))
-        time.sleep(0.5)
+                errors.append(("rider-loop", 0, str(error)[:250]))
+        time.sleep(0.35)
 
 
-def place(i):
-    c, rest = random.choice(customers), random.choice(restaurants)
-    order = check(call("POST", "/api/orders", c["token"], headers={"Idempotency-Key": str(uuid.uuid4())},
-                       json={"restaurant_id": rest["id"], "items": [{"name": "meal", "qty": 1, "price": 250}]}),
-                  "create").json()
-    raw = json.dumps({"id": f"evt_{uuid.uuid4().hex}", "type": "payment.succeeded",
-                      "data": {"order_id": order["id"], "amount": order["total"]}}).encode()
-    t = int(time.time())
-    sig = hmac.new(a.secret.encode(), f"{t}.".encode() + raw, hashlib.sha256).hexdigest()
-    check(call("POST", "/api/payments/webhook", data=raw, headers={"X-Signature": f"t={t},v1={sig}"}), "pay")
-    for status in ("ACCEPTED", "READY"):
-        if status == "READY":
-            ready_at[order["id"]] = time.time()
-        check(call("POST", f"/api/orders/{order['id']}/status", rest["token"], json={"status": status}), status)
-
-
-threads = [threading.Thread(target=rider_loop, args=(r,), daemon=True) for r in riders]
-for t in threads:
-    t.start()
-time.sleep(3)
+threads = [threading.Thread(target=rider_loop, args=(rider,), daemon=True) for rider in riders]
+for thread in threads:
+    thread.start()
 start = time.time()
-with ThreadPoolExecutor(32) as pool:
+placed = []
+with ThreadPoolExecutor(max_workers=min(32, max(4, args.orders))) as executor:
     futures = []
-    for i in range(a.orders):
-        time.sleep(max(0, start + i * a.duration / a.orders - time.time()))
-        futures.append(pool.submit(place, i))
-    for f in futures:
-        f.result()
-while len(delivered) < a.orders and time.time() - start < a.duration + 120:
+    for index in range(args.orders):
+        target = start + index * args.duration / max(1, args.orders)
+        time.sleep(max(0, target - time.time()))
+        futures.append(executor.submit(place, index))
+    for future in as_completed(futures):
+        result = future.result()
+        if result:
+            placed.append(result)
+
+deadline = time.time() + args.timeout
+while len(delivered) < len(placed) and time.time() < deadline:
     time.sleep(1)
 stop.set()
-for t in threads:
-    t.join(5)
+for thread in threads:
+    thread.join(timeout=5)
 
-double = sum(len(v) > 1 for v in assigned.values())
-over = sum(v > a.capacity for v in peak.values())
-delays = sorted(assign_delay) or [0]
-print(f"orders={a.orders} assigned={len(assigned)} delivered={len(delivered)} time={time.time() - start:.0f}s")
-print(f"double_assigned={double} riders_over_capacity={over} unexpected_errors={len(errors)}")
-print(f"ready->assigned median={delays[len(delays) // 2]:.2f}s p95={delays[int(len(delays) * .95)]:.2f}s")
-for e in errors[:5]:
-    print("error:", e)
-raise SystemExit(1 if double or over or errors or len(delivered) < a.orders else 0)
+double_assignment_errors = sum(1 for error in errors if error[0] == "double-assignment")
+over_capacity = sum(1 for value in peak.values() if value > args.capacity)
+delays = sorted(assignment_delays)
+print("orders_requested={} orders_created={} assigned={} delivered={}".format(args.orders, len(placed), len(assigned), len(delivered)))
+print("double_assignment_errors={} riders_over_capacity={} errors={}".format(double_assignment_errors, over_capacity, len(errors)))
+if delays:
+    p95 = delays[min(len(delays) - 1, int(len(delays) * 0.95))]
+    print("ready_to_assignment_median_seconds={:.2f} p95_seconds={:.2f}".format(delays[len(delays) // 2], p95))
+for error in errors[:10]:
+    print("error:", error)
+raise SystemExit(1 if errors or over_capacity or len(delivered) < len(placed) else 0)
