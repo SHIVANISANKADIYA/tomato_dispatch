@@ -4,27 +4,28 @@ const db = require('../db');
 const redis = require('../redis');
 const { asyncRoute, isValidUuid } = require('../utils');
 const { publishSSE } = require('../../realtime/sse');
+const { sendError } = require('../errors');
 
 const router = express.Router();
 
 router.post('/payments/webhook', asyncRoute(async (req, res) => {
   const secret = process.env.WEBHOOK_SECRET;
-  if (!secret) return res.status(503).json({ error: 'Webhook secret is not configured' });
+  if (!secret) return sendError(res, 503, 'NOT_CONFIGURED', 'Webhook secret is not configured');
   const signature = req.get('X-Signature') || '';
   const match = /^t=(\d+),v1=([a-f0-9]{64})$/i.exec(signature);
-  if (!match || !req.rawBody) return res.status(400).json({ error: 'Valid X-Signature and JSON body required' });
+  if (!match || !req.rawBody) return sendError(res, 400, 'INVALID_SIGNATURE', 'Valid X-Signature and JSON body required');
   const timestamp = Number(match[1]);
   if (!Number.isFinite(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > 300) {
-    return res.status(400).json({ error: 'Signature expired' });
+    return sendError(res, 400, 'STALE_SIGNATURE', 'Signature expired');
   }
   const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.`).update(req.rawBody).digest();
   const supplied = Buffer.from(match[2], 'hex');
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
-    return res.status(401).json({ error: 'Invalid signature' });
+    return sendError(res, 401, 'INVALID_SIGNATURE', 'Invalid signature');
   }
   const { id, type, data } = req.body || {};
   if (!id || !['payment.succeeded', 'payment.failed'].includes(type) || !data || !isValidUuid(data.order_id)) {
-    return res.status(400).json({ error: 'Invalid payment event payload' });
+    return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid payment event payload');
   }
   const client = await db.connect();
   try {
@@ -33,7 +34,7 @@ router.post('/payments/webhook', asyncRoute(async (req, res) => {
     if (!seen.rows.length) { await client.query('COMMIT'); return res.json({ status: 'duplicate_ignored' }); }
     const paymentStatus = type === 'payment.succeeded' ? 'completed' : 'failed';
     const updated = await client.query('UPDATE orders SET payment_status=$1, payment_id=$2 WHERE id=$3 RETURNING id', [paymentStatus, id, data.order_id]);
-    if (!updated.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found' }); }
+    if (!updated.rows.length) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
     await client.query('COMMIT');
     const cached = await redis.get(`order:${data.order_id}`);
     if (cached) {

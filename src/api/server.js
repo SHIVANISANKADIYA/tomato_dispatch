@@ -12,6 +12,9 @@ const ridersRouter = require('./routes/riders');
 const paymentsRouter = require('./routes/payments');
 const evalRouter = require('./routes/eval');
 const { initSSE } = require('../realtime/sse');
+const auth = require('./auth');
+const authRouter = require('./routes/auth');
+const { sendError } = require('./errors');
 
 const app = express();
 const openapiPath = path.resolve(__dirname, '../../config/openapi.yaml');
@@ -28,22 +31,30 @@ app.get('/health', async (req, res) => {
     await redis.ping();
     return res.json({ status: 'ok', dependencies: { postgres: 'ok', redis: 'ok' } });
   } catch (error) {
-    return res.status(503).json({ status: 'degraded', error: error.message });
+    return sendError(res, 503, 'DEPENDENCY_UNAVAILABLE', 'A required backend dependency is unavailable');
   }
 });
 
-app.use('/api', ordersRouter, ridersRouter, paymentsRouter);
+app.use('/api', authRouter, ordersRouter, ridersRouter, paymentsRouter);
 if (process.env.ENABLE_TEST_HOOK === 'true') app.use('/api', evalRouter);
-app.use((req, res) => res.status(404).json({ error: 'Not found' }));
+app.use((req, res) => sendError(res, 404, 'NOT_FOUND', 'Endpoint not found'));
 app.use((error, req, res, next) => {
   console.error(error);
   if (res.headersSent) return next(error);
-  return res.status(error.status || 500).json({ error: process.env.NODE_ENV === 'production' ? 'Internal server error' : error.message });
+  const status = error.status || 500;
+  const code = status === 400 ? 'BAD_REQUEST' : status === 413 ? 'PAYLOAD_TOO_LARGE' : 'INTERNAL_ERROR';
+  const message = status >= 500 && process.env.NODE_ENV === 'production' ? 'Internal server error' : error.message;
+  return sendError(res, status, code, message);
 });
 
 async function start() {
+  if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET) < 32) {
+    throw new Error('JWT_SECRET must be set to at least 32 bytes');
+  }
   if (!redis.isOpen) await redis.connect();
   await db.query('SELECT 1');
+  await db.migrate();
+  await auth.bootstrapAdmin();
   await initSSE();
   const port = Number(process.env.PORT || 3000);
   const server = app.listen(port, () => console.log(`API listening on http://localhost:${port}; Swagger UI at /docs`));
