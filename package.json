@@ -1,0 +1,25 @@
+{
+  "name": "tomato-delivery-dispatch-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Order dispatch and rider tracking API with PostgreSQL, Redis and SSE",
+  "main": "src/api/server.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/api/server.js",
+    "worker": "node src/workers/dispatch.js",
+    "dev": "nodemon src/api/server.js",
+    "dev:worker": "nodemon src/workers/dispatch.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pg": "^8.13.1",
+    "redis": "^4.7.0",
+    "swagger-ui-express": "^5.0.1",
+    "uuid": "^11.1.0",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": { "nodemon": "^3.1.9" }
+}
