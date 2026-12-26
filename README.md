@@ -4,7 +4,14 @@ Tomato Delivery Dispatch is a local full-stack demo for ordering tomatoes and tr
 
 ## Start the full app on Windows
 
-Install Docker Desktop with Linux containers enabled. From PowerShell in this folder, run:
+Install Docker Desktop with Linux containers enabled. Create the project-root `.env` file from the example and set a private JWT secret plus admin credentials. `JWT_SECRET` must have at least 32 bytes; `ADMIN_PASSWORD` must have at least 12 characters. Keep `.env` out of Git.
+
+```powershell
+Copy-Item config/.env.example .env
+notepad .env
+```
+
+From PowerShell in this folder, start the full stack:
 
 ```powershell
 docker compose up --build
@@ -20,13 +27,12 @@ Keep the API, PostgreSQL, Redis, and dispatch worker running with Docker Compose
 
 ```powershell
 cd C:\Users\shiva\projects\tomato-delivery-dispatch\tomato-delivery-frontend
-Copy-Item .env.example .env
 npm install
 $env:PORT = '3001'
 npm start
 ```
 
-Open [http://localhost:3001](http://localhost:3001). The frontend uses `REACT_APP_API_URL` from `.env`; the example points to the API at `http://localhost:3000/api`. The frontend-local `.npmrc` selects PowerShell for npm scripts on Windows. The frontend Docker build overrides this to `/bin/sh`.
+Open [http://localhost:3001](http://localhost:3001). React proxies `/api` requests to the backend at `http://localhost:3000`, so the frontend does not need a separate `.env` file. Keep backend secrets and admin settings in the project-root `.env` file beside `docker-compose.yml`. The frontend-local `.npmrc` selects PowerShell for npm scripts on Windows. The frontend Docker build overrides this to `/bin/sh`.
 
 ## Project layout
 
@@ -49,26 +55,31 @@ The repository also retains the earlier Python implementation in `app/` with its
 
 ## Frontend and API flow
 
-1. Browse the sample tomato catalog and add items to the browser's local cart.
-2. Enter delivery details and submit the demo checkout.
-3. The checkout calls `POST /api/eval/actors` to create local demo restaurant and rider records plus a customer record using the submitted contact details. Compose enables this test-only endpoint.
-4. The frontend sends `POST /api/orders` with an `Idempotency-Key`, UUID actor IDs, item prices in integer cents, an address, coordinates, and the total in integer cents.
+1. Create a customer account from **Sign up**, or sign in from **Sign in**. Registration issues a 24-hour JWT.
+2. Browse the sample tomato catalog and add items to the browser's local cart.
+3. Enter delivery details and submit the demo checkout.
+4. The checkout calls `POST /api/eval/actors` to create local demo restaurant and rider records, then calls `POST /api/orders` with the signed-in customer JWT and an `Idempotency-Key`.
 5. PostgreSQL commits the order and an outbox event. The dispatch worker reads the event from Redis Streams and creates rider offers.
-6. The tracking page fetches the order and listens to `GET /api/orders/:id/track` using Server-Sent Events.
+6. The tracking page fetches the customer's order with its JWT and listens to `GET /api/orders/:id/track` using Server-Sent Events.
 
 Checkout is a demo: it creates a dispatch order and does not process a real payment. It uses a fixed sample coordinate for delivery. Do not expose the test actor endpoint or local secrets in a public deployment.
 
 ## API routes
 
-- `POST /api/orders` — create an order; requires `Idempotency-Key`.
-- `GET /api/orders/:id` — retrieve an order.
-- `POST /api/orders/:id/status` — advance status through valid transitions.
-- `GET /api/orders/:id/track` — stream live order updates.
-- `POST /api/riders/:id/location` — update a rider location.
-- `GET /api/riders/:id/offers` — list pending dispatch offers.
-- `POST /api/riders/:id/offers/:offerId/accept` — accept an offer.
+- `POST /api/auth/register` — self-register a customer and receive a JWT.
+- `POST /api/auth/login` — verify credentials and receive a JWT.
+- `GET /api/auth/me` — return the authenticated account and role.
+- `POST /api/orders` — create an order as the authenticated customer; requires `Idempotency-Key`.
+- `GET /api/orders/:id` — retrieve an order as its customer, restaurant, assigned rider, or admin.
+- `POST /api/orders/:id/status` — request a status transition allowed for the authenticated role.
+- `GET /api/orders/:id/track` — stream updates for an accessible order; EventSource uses the `token` query parameter.
+- `POST /api/riders/:id/location` — update the signed-in rider's location.
+- `GET /api/riders/:id/offers` — list the signed-in rider's pending offers.
+- `POST /api/riders/:id/offers/:offerId/accept` — accept an offer as that rider.
 - `POST /api/payments/webhook` — accept a signed payment event.
 - `POST /api/eval/actors` — create local demo actors when `ENABLE_TEST_HOOK=true`.
+
+Protected API routes require `Authorization: Bearer <JWT>`. Customer self-registration is public; it cannot create restaurant, rider, or admin accounts. Local demo actors receive role-scoped JWTs from the test-only actor endpoint. The admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD` at API startup.
 
 See [docs/API.md](docs/API.md) for request details and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for repository guidance. The machine-readable OpenAPI spec is in `config/openapi.yaml`.
 
