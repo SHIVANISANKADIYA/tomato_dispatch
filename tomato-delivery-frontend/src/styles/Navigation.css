@@ -15,6 +15,12 @@
   align-items: center;
 }
 
+.nav-actions, .auth-links { display: flex; align-items: center; gap: .85rem; }
+.auth-links { font-size: .9rem; font-weight: 600; }
+.login-link, .logged-in-user, .logout-link { color: var(--text-dark); display: inline-flex; align-items: center; gap: .35rem; }
+.register-link { padding: .5rem .8rem; border-radius: 7px; background: var(--primary-red); color: white; }
+.logout-link { padding: .45rem .65rem; background: transparent; color: var(--primary-red); font: inherit; }
+
 .navbar-logo {
   font-size: 1.5rem;
   font-weight: 700;
@@ -100,4 +106,8 @@
   .hamburger {
     display: block;
   }
+
+  .nav-actions { gap: .45rem; }
+  .logged-in-user { display: none; }
+  .auth-links { gap: .45rem; }
 }

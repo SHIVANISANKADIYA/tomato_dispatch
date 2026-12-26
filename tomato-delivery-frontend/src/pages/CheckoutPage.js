@@ -2,16 +2,18 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
 import '../styles/CheckoutPage.css';
 
-const API_URL = (process.env.REACT_APP_API_URL || 'http://localhost:3000/api').replace(/\/$/, '');
+const API_URL = (process.env.REACT_APP_API_URL || '/api').replace(/\/$/, '');
 const DELIVERY_FEE = 2.99;
 
 function CheckoutPage() {
   const navigate = useNavigate();
   const { cart, total, clearCart } = useCart();
+  const { token, user } = useAuth();
   const [submitting, setSubmitting] = useState(false);
-  const [form, setForm] = useState({ name: '', email: '', phone: '', address: '', city: '', zipCode: '' });
+  const [form, setForm] = useState({ name: user.name || '', email: user.email || '', phone: user.phone || '', address: '', city: '', zipCode: '' });
   const grandTotal = total + DELIVERY_FEE + total * 0.08;
 
   const update = (event) => setForm({ ...form, [event.target.name]: event.target.value });
@@ -28,20 +30,19 @@ function CheckoutPage() {
           riders: 1,
           restaurants: 1,
           customers: 1,
-          customer: { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim() },
         }),
       });
       const actors = await actorResponse.json();
-      if (!actorResponse.ok) throw new Error(actors.error || 'Could not prepare local demo actors');
+      if (!actorResponse.ok) throw new Error(actors.error?.message || 'Could not prepare local demo actors');
 
       const orderResponse = await fetch(`${API_URL}/orders`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
           'Idempotency-Key': window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
         },
         body: JSON.stringify({
-          customer_id: actors.customers[0].id,
           restaurant_id: actors.restaurants[0].id,
           items: cart.map(({ name, quantity, price }) => ({ name, quantity, price: Math.round(price * 100) })),
           delivery_address: `${form.address}, ${form.city} ${form.zipCode}`,
@@ -51,7 +52,7 @@ function CheckoutPage() {
         }),
       });
       const order = await orderResponse.json();
-      if (!orderResponse.ok) throw new Error(order.error || 'Order creation failed');
+      if (!orderResponse.ok) throw new Error(order.error?.message || 'Order creation failed');
 
       clearCart();
       toast.success('Demo order created');

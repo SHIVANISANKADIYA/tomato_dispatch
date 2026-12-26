@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import '../styles/TrackingPage.css';
 
-const API_URL = (process.env.REACT_APP_API_URL || 'http://localhost:3000/api').replace(/\/$/, '');
+const API_URL = (process.env.REACT_APP_API_URL || '/api').replace(/\/$/, '');
 
 function TrackingPage() {
   const { orderId } = useParams();
+  const { token } = useAuth();
   const [order, setOrder] = useState(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
-    fetch(`${API_URL}/orders/${orderId}`)
+    fetch(`${API_URL}/orders/${orderId}`, { headers: { Authorization: `Bearer ${token}` } })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Order not found');
@@ -19,7 +21,7 @@ function TrackingPage() {
       })
       .catch((err) => { if (active) setError(err.message); });
 
-    const events = new EventSource(`${API_URL}/orders/${orderId}/track`);
+    const events = new EventSource(`${API_URL}/orders/${orderId}/track?token=${encodeURIComponent(token)}`);
     const updateFromEvent = (event) => {
       try {
         const data = JSON.parse(event.data);
@@ -37,7 +39,7 @@ function TrackingPage() {
       active = false;
       events.close();
     };
-  }, [orderId]);
+  }, [orderId, token]);
 
   return (
     <section className="tracking-page">
