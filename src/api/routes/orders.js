@@ -56,7 +56,15 @@ router.post('/orders', authenticate(), authorize('customer'), asyncRoute(async (
     order = orderFromRow(inserted.rows[0]);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    if (error.code === '23505') return sendError(res, 409, 'IDEMPOTENCY_CONFLICT', 'Duplicate Idempotency-Key');
+    if (error.code === '23505') {
+      const duplicate = await db.query(
+        'SELECT o.*,i.request_hash FROM idempotency_keys i JOIN orders o ON o.id=i.order_id WHERE i.idempotency_key=$1',
+        [key]
+      );
+      if (duplicate.rows[0]?.customer_id === req.auth.actor_id && duplicate.rows[0]?.request_hash === requestHash)
+        return res.status(200).json(orderFromRow(duplicate.rows[0]));
+      return sendError(res, 409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different request');
+    }
     throw error;
   } finally {
     client.release();
@@ -140,7 +148,8 @@ router.get('/orders/:id/track', authenticate({ allowQueryToken: true }), asyncRo
     if (!result.rows.length) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
     cached = JSON.stringify(orderFromRow(result.rows[0]));
   }
-  if (!canAccessOrder(req.auth, JSON.parse(cached))) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
+  const order = JSON.parse(cached);
+  if (!canAccessOrder(req.auth, order)) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
   let riderLocation = null;
   if (order.rider_id) {
     const position = await redis.hGetAll('rider:' + order.rider_id);
@@ -151,7 +160,7 @@ router.get('/orders/:id/track', authenticate({ allowQueryToken: true }), asyncRo
   res.status(200);
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();
-  res.write(`event: initial_state\ndata: ${JSON.stringify({ type: 'initial_state', order: JSON.parse(cached), timestamp: new Date().toISOString() })}\n\n`);
+  res.write(`event: initial_state\ndata: ${JSON.stringify({ type: 'initial_state', order, rider_location: riderLocation, timestamp: new Date().toISOString() })}\n\n`);
   const unsubscribe = subscribeOrder(id, (message) => res.write(`event: ${message.type}\ndata: ${JSON.stringify(message)}\n\n`));
   const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 20_000);
   req.on('close', () => { clearInterval(heartbeat); unsubscribe(); });

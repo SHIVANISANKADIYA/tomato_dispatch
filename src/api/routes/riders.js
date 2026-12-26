@@ -57,6 +57,12 @@ router.post('/riders/:id/offers/:offerId/accept', authenticate(), authorize('rid
     const offerResult=await client.query('SELECT * FROM dispatch_offers WHERE id=$1 AND rider_id=$2 FOR UPDATE',[offerId,riderId]);
     if(!offerResult.rows.length){await client.query('ROLLBACK');return sendError(res,404,'NOT_FOUND','Offer not found');}
     const offer=offerResult.rows[0];
+    if(offer.status==='accepted'){
+      const existingOrder=await client.query('SELECT * FROM orders WHERE id=$1',[offer.order_id]);
+      await client.query('COMMIT');
+      if(existingOrder.rows[0]?.rider_id===riderId)return res.json({status:'ok',order:orderFromRow(existingOrder.rows[0])});
+      return sendError(res,409,'ORDER_UNAVAILABLE','Offer was accepted by another rider');
+    }
     if(offer.status!=='pending'||new Date(offer.expires_at)<=new Date()){
       if(offer.status==='pending')await client.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE id=$1",[offerId]);
       await client.query('COMMIT');return sendError(res,409,'OFFER_EXPIRED','Offer expired or is no longer available');

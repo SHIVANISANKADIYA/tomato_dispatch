@@ -24,7 +24,7 @@ router.post('/payments/webhook', asyncRoute(async (req, res) => {
     return sendError(res, 401, 'INVALID_SIGNATURE', 'Invalid signature');
   }
   const { id, type, data } = req.body || {};
-  if (!id || !['payment.succeeded', 'payment.failed'].includes(type) || !data || !isValidUuid(data.order_id) || !Number.isSafeInteger(data.amount) || data.amount < 0) {
+  if (typeof id !== 'string' || !id.trim() || id.length > 255 || !['payment.succeeded', 'payment.failed'].includes(type) || !data || !isValidUuid(data.order_id) || !Number.isSafeInteger(data.amount) || data.amount < 0) {
     return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid payment event payload');
   }
   const client = await db.connect();
