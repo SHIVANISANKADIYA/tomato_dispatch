@@ -15,32 +15,52 @@ function distanceKm(aLat, aLng, bLat, bLng) {
 }
 
 async function dispatch(payload) {
-  const orderResult = await db.query('SELECT status FROM orders WHERE id=$1', [payload.order_id]);
-  if (!orderResult.rows.length || orderResult.rows[0].status !== 'pending') return;
-  const riders = await db.query('SELECT id, max_capacity FROM riders WHERE restaurant_id=$1 AND is_active=TRUE', [payload.restaurant_id]);
+  const orderResult = await db.query("SELECT id,restaurant_id,lat,lng FROM orders WHERE id=$1 AND status='ready' AND rider_id IS NULL", [payload.order_id]);
+  if (!orderResult.rows.length) return;
+  const order = orderResult.rows[0];
+  await db.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE order_id=$1 AND status='pending' AND expires_at<=NOW()", [order.id]);
+  const pending = await db.query("SELECT id FROM dispatch_offers WHERE order_id=$1 AND status='pending' AND expires_at>NOW()", [order.id]);
+  if (pending.rows.length) return;
+
+  const triedResult = await db.query('SELECT rider_id FROM dispatch_offers WHERE order_id=$1', [order.id]);
+  const tried = new Set(triedResult.rows.map(row => row.rider_id));
+  const riders = await db.query('SELECT id,max_capacity FROM riders WHERE restaurant_id=$1 AND is_active=TRUE', [order.restaurant_id]);
   const candidates = [];
   for (const rider of riders.rows) {
-    const location = await redis.hGetAll(`rider:${rider.id}`);
-    if (!location.lat || Date.now() - Number(location.last_ping || 0) > 30_000) continue;
-    const active = await redis.hGetAll(`rider:${rider.id}:orders`);
-    const offers = await redis.hGetAll(`rider:${rider.id}:pending_offers`);
-    const load = Object.keys(active).length + Object.keys(offers).length;
-    if (load >= Number(rider.max_capacity)) continue;
-    candidates.push({ id: rider.id, load, distance: distanceKm(Number(payload.lat), Number(payload.lng), Number(location.lat), Number(location.lng)) });
+    if (tried.has(rider.id)) continue;
+    const location = await redis.hGetAll('rider:' + rider.id);
+    if (!location.lat || Date.now()-Number(location.last_ping||0)>60_000) continue;
+    const distance = distanceKm(Number(order.lat),Number(order.lng),Number(location.lat),Number(location.lng));
+    if (distance <= Number(process.env.DISPATCH_RADIUS_KM || 5)) candidates.push({id:rider.id,max_capacity:Number(rider.max_capacity),distance});
   }
-  candidates.sort((a, b) => a.load - b.load || a.distance - b.distance);
-  const chosen = candidates[0];
-  if (!chosen) {
-    console.warn(`No available rider for order ${payload.order_id}`);
-    return;
+  candidates.sort((a,b)=>a.distance-b.distance);
+  for (const candidate of candidates) {
+    const client=await db.connect();
+    try {
+      await client.query('BEGIN');
+      const locked=await client.query("SELECT id FROM orders WHERE id=$1 AND status='ready' AND rider_id IS NULL FOR UPDATE",[order.id]);
+      if (!locked.rows.length) { await client.query('ROLLBACK'); return; }
+      const riderLock=await client.query('SELECT id FROM riders WHERE id=$1 AND is_active=TRUE FOR UPDATE',[candidate.id]);
+      if (!riderLock.rows.length) { await client.query('ROLLBACK'); continue; }
+      const capacity=await client.query("SELECT (SELECT COUNT(*) FROM orders WHERE rider_id=$1 AND status IN ('ready','picked_up')) + (SELECT COUNT(*) FROM dispatch_offers WHERE rider_id=$1 AND status='pending' AND expires_at>NOW()) AS used",[candidate.id]);
+      if (Number(capacity.rows[0].used)>=candidate.max_capacity) { await client.query('ROLLBACK'); continue; }
+      const offerId=uuidv4();
+      await client.query("INSERT INTO dispatch_offers(id,order_id,rider_id,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '30 seconds')",[offerId,order.id,candidate.id]);
+      await client.query('COMMIT');
+      console.log('Offer '+offerId+' sent to rider '+candidate.id+' for order '+order.id);
+      return;
+    } catch(error) {
+      await client.query('ROLLBACK').catch(()=>{});
+      if (error.code==='23505') return;
+      throw error;
+    } finally { client.release(); }
   }
-  const pending = await redis.hGetAll(`rider:${chosen.id}:pending_offers`);
-  if (Object.values(pending).includes(payload.order_id)) return;
-  const claimed = await redis.set(`dispatch:offer-created:${payload.order_id}`, chosen.id, { NX: true, EX: 3600 });
-  if (!claimed) return;
-  const offerId = uuidv4();
-  await redis.hSet(`rider:${chosen.id}:pending_offers`, { [offerId]: payload.order_id });
-  console.log(`Offer ${offerId} created for rider ${chosen.id}, order ${payload.order_id}`);
+}
+
+async function retryReadyOrders() {
+  await db.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE status='pending' AND expires_at<=NOW()");
+  const result=await db.query("SELECT id FROM orders WHERE status='ready' AND rider_id IS NULL ORDER BY ready_at NULLS LAST LIMIT 100");
+  for(const row of result.rows) await dispatch({order_id:row.id});
 }
 
 async function publishOutbox() {
@@ -77,6 +97,7 @@ async function start() {
   while (true) {
     try { await publishOutbox(); }
     catch (error) { console.error('Outbox publish failed:', error); }
+    try { await retryReadyOrders(); } catch (error) { console.error('Dispatch retry scan failed:', error); }
     const batches = await redis.xReadGroup(GROUP, CONSUMER, [{ key: STREAM, id: '>' }], { COUNT: 10, BLOCK: 5000 });
     if (!batches) continue;
     for (const batch of batches) {
@@ -99,4 +120,4 @@ async function start() {
 }
 
 if (require.main === module) start().catch((error) => { console.error('Worker startup failed:', error); process.exit(1); });
-module.exports = { dispatch, distanceKm, publishOutbox, start };
+module.exports = { dispatch, distanceKm, publishOutbox, retryReadyOrders, start };

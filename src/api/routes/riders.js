@@ -18,13 +18,23 @@ router.post('/riders/:id/location', authenticate(), authorize('rider'), asyncRou
   }
   const rider = await db.query('SELECT id FROM riders WHERE id=$1 AND is_active=TRUE', [id]);
   if (!rider.rows.length) return sendError(res, 404, 'NOT_FOUND', 'Active rider not found');
-  await redis.hSet(`rider:${id}`, { lat: String(lat), lng: String(lng), accuracy: String(accuracy || 0), last_ping: String(Date.now()) });
-  await redis.expire(`rider:${id}`, 30);
-  db.query('INSERT INTO rider_location_history (rider_id, lat, lng, accuracy) VALUES ($1,$2,$3,$4)', [id, lat, lng, accuracy || null])
-    .catch((error) => console.error('Location history insert failed:', error));
-  const activeOrders = await redis.hGetAll(`rider:${id}:orders`);
+  const pingAt = Date.now();
+  await redis.hSet('rider:' + id, { lat: String(lat), lng: String(lng), accuracy: String(accuracy || 0), last_ping: String(pingAt) });
+  await redis.expire('rider:' + id, 60);
+  await redis.geoAdd('riders:locations', { longitude: Number(lng), latitude: Number(lat), member: id });
+  await redis.zAdd('riders:last_seen', { score: pingAt, value: id });
+  const activeOrders = await redis.hGetAll('rider:' + id + ':orders');
   for (const orderId of Object.keys(activeOrders)) {
-    await publishSSE(orderId, { type: 'location_update', rider_id: id, lat: Number(lat), lng: Number(lng), timestamp: new Date().toISOString() });
+    const orderResult = await db.query('SELECT lat,lng FROM orders WHERE id=$1 AND rider_id=$2', [orderId, id]);
+    if (!orderResult.rows.length) continue;
+    const target = orderResult.rows[0];
+    const rad = (v) => v * Math.PI / 180;
+    const dLat = rad(Number(target.lat)-Number(lat)), dLng = rad(Number(target.lng)-Number(lng));
+    const h = Math.sin(dLat/2)**2 + Math.cos(rad(Number(lat))) * Math.cos(rad(Number(target.lat))) * Math.sin(dLng/2)**2;
+    const distanceKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1-h));
+    const eta = new Date(Date.now() + Math.ceil(distanceKm/25*60) * 60000);
+    await db.query('UPDATE orders SET eta=$1 WHERE id=$2', [eta, orderId]);
+    await publishSSE(orderId, { type:'location_update', rider_id:id, lat:Number(lat), lng:Number(lng), eta:eta.toISOString() });
   }
   return res.json({ status: 'ok' });
 }));
@@ -33,36 +43,45 @@ router.get('/riders/:id/offers', authenticate(), authorize('rider'), asyncRoute(
   const { id } = req.params;
   if (!isValidUuid(id)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid rider id');
   if (req.auth.actor_id !== id) return sendError(res, 403, 'FORBIDDEN', 'Riders can view only their own offers');
-  const offersData = await redis.hGetAll(`rider:${id}:pending_offers`);
-  return res.json({ offers: Object.entries(offersData).map(([offer_id, order_id]) => ({ offer_id, order_id })) });
+  const offersData = await db.query("SELECT id AS offer_id,order_id,expires_at FROM dispatch_offers WHERE rider_id=$1 AND status='pending' AND expires_at>NOW() ORDER BY created_at", [id]);
+  return res.json({ offers: offersData.rows });
 }));
 
 router.post('/riders/:id/offers/:offerId/accept', authenticate(), authorize('rider'), asyncRoute(async (req, res) => {
-  const { id: riderId, offerId } = req.params;
-  if (!isValidUuid(riderId) || !isValidUuid(offerId)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid rider or offer id');
-  if (req.auth.actor_id !== riderId) return sendError(res, 403, 'FORBIDDEN', 'Riders can accept only their own offers');
-  const orderId = await redis.hGet(`rider:${riderId}:pending_offers`, offerId);
-  if (!orderId) return sendError(res, 404, 'NOT_FOUND', 'Offer not found or expired');
-  const client = await db.connect();
-  try {
+  const { id:riderId, offerId }=req.params;
+  if(!isValidUuid(riderId)||!isValidUuid(offerId))return sendError(res,400,'VALIDATION_ERROR','Invalid rider or offer id');
+  if(req.auth.actor_id!==riderId)return sendError(res,403,'FORBIDDEN','Riders can accept only their own offers');
+  const client=await db.connect();let order;
+  try{
     await client.query('BEGIN');
-    const orderResult = await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
-    if (!orderResult.rows.length) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
-    if (orderResult.rows[0].status !== 'pending') { await client.query('ROLLBACK'); return sendError(res, 409, 'ORDER_UNAVAILABLE', 'Order is no longer available'); }
-    const result = await client.query("UPDATE orders SET rider_id=$1, status='assigned', assigned_at=NOW() WHERE id=$2 RETURNING *", [riderId, orderId]);
-    await client.query('COMMIT');
-    const order = orderFromRow(result.rows[0]);
-    await redis.setEx(`order:${orderId}`, 86_400, JSON.stringify(order));
-    await redis.hDel(`rider:${riderId}:pending_offers`, offerId);
-    await redis.hSet(`rider:${riderId}:orders`, { [orderId]: '1' });
-    await publishSSE(orderId, { type: 'assigned', rider_id: riderId, order });
-    return res.json({ status: 'ok', order });
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
+    const offerResult=await client.query('SELECT * FROM dispatch_offers WHERE id=$1 AND rider_id=$2 FOR UPDATE',[offerId,riderId]);
+    if(!offerResult.rows.length){await client.query('ROLLBACK');return sendError(res,404,'NOT_FOUND','Offer not found');}
+    const offer=offerResult.rows[0];
+    if(offer.status!=='pending'||new Date(offer.expires_at)<=new Date()){
+      if(offer.status==='pending')await client.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE id=$1",[offerId]);
+      await client.query('COMMIT');return sendError(res,409,'OFFER_EXPIRED','Offer expired or is no longer available');
+    }
+    const locked=await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[offer.order_id]);
+    if(!locked.rows.length||locked.rows[0].status!=='ready'||locked.rows[0].rider_id){
+      await client.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE id=$1",[offerId]);
+      await client.query('COMMIT');return sendError(res,409,'ORDER_UNAVAILABLE','Order is no longer available');
+    }
+    const rider=await client.query('SELECT max_capacity FROM riders WHERE id=$1 AND is_active=TRUE FOR UPDATE',[riderId]);
+    if(!rider.rows.length){await client.query('ROLLBACK');return sendError(res,404,'NOT_FOUND','Active rider not found');}
+    const used=await client.query("SELECT (SELECT COUNT(*) FROM orders WHERE rider_id=$1 AND status IN ('ready','picked_up')) + (SELECT COUNT(*) FROM dispatch_offers WHERE rider_id=$1 AND status='pending' AND expires_at>NOW() AND id<>$2) AS used",[riderId,offerId]);
+    if(Number(used.rows[0].used)>=Number(rider.rows[0].max_capacity)){
+      await client.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE id=$1",[offerId]);
+      await client.query('COMMIT');return sendError(res,409,'RIDER_CAPACITY_REACHED','Rider capacity is full');
+    }
+    const updated=await client.query('UPDATE orders SET rider_id=$1,assigned_at=COALESCE(assigned_at,NOW()) WHERE id=$2 RETURNING *',[riderId,offer.order_id]);
+    await client.query("UPDATE dispatch_offers SET status=CASE WHEN id=$1 THEN 'accepted' ELSE 'expired' END,responded_at=NOW() WHERE order_id=$2 AND status='pending'",[offerId,offer.order_id]);
+    await client.query('COMMIT');order=orderFromRow(updated.rows[0]);
+  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
+  finally{client.release();}
+  await redis.setEx('order:'+order.id,86400,JSON.stringify(order));
+  await redis.hSet('rider:'+riderId+':orders',{[order.id]:'1'});
+  await publishSSE(order.id,{type:'assigned',rider_id:riderId,order});
+  return res.json({status:'ok',order});
 }));
 
 module.exports = router;

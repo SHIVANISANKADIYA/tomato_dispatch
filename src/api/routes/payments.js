@@ -9,7 +9,7 @@ const { sendError } = require('../errors');
 const router = express.Router();
 
 router.post('/payments/webhook', asyncRoute(async (req, res) => {
-  const secret = process.env.WEBHOOK_SECRET;
+  const secret = process.env.WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET;
   if (!secret) return sendError(res, 503, 'NOT_CONFIGURED', 'Webhook secret is not configured');
   const signature = req.get('X-Signature') || '';
   const match = /^t=(\d+),v1=([a-f0-9]{64})$/i.exec(signature);
@@ -24,17 +24,24 @@ router.post('/payments/webhook', asyncRoute(async (req, res) => {
     return sendError(res, 401, 'INVALID_SIGNATURE', 'Invalid signature');
   }
   const { id, type, data } = req.body || {};
-  if (!id || !['payment.succeeded', 'payment.failed'].includes(type) || !data || !isValidUuid(data.order_id)) {
+  if (!id || !['payment.succeeded', 'payment.failed'].includes(type) || !data || !isValidUuid(data.order_id) || !Number.isSafeInteger(data.amount) || data.amount < 0) {
     return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid payment event payload');
   }
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    const orderResult = await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [data.order_id]);
+    if (!orderResult.rows.length) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
+    const orderRow = orderResult.rows[0];
+    if (Number(orderRow.total) !== data.amount) { await client.query('ROLLBACK'); return sendError(res, 400, 'PAYMENT_AMOUNT_MISMATCH', 'Payment amount does not match order total'); }
+    if (orderRow.status === 'cancelled') { await client.query('ROLLBACK'); return sendError(res, 409, 'ORDER_CANCELLED', 'Cannot process payment for a cancelled order'); }
     const seen = await client.query('INSERT INTO processed_webhooks(event_id) VALUES($1) ON CONFLICT DO NOTHING RETURNING event_id', [id]);
     if (!seen.rows.length) { await client.query('COMMIT'); return res.json({ status: 'duplicate_ignored' }); }
+    if (orderRow.payment_status === 'completed' && type === 'payment.failed') {
+      await client.query('COMMIT'); return res.json({ status: 'ignored_after_success' });
+    }
     const paymentStatus = type === 'payment.succeeded' ? 'completed' : 'failed';
-    const updated = await client.query('UPDATE orders SET payment_status=$1, payment_id=$2 WHERE id=$3 RETURNING id', [paymentStatus, id, data.order_id]);
-    if (!updated.rows.length) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
+    await client.query('UPDATE orders SET payment_status=$1, payment_id=$2 WHERE id=$3', [paymentStatus, id, data.order_id]);
     await client.query('COMMIT');
     const cached = await redis.get(`order:${data.order_id}`);
     if (cached) {

@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
 const redis = require('../redis');
 const db = require('../db');
@@ -8,10 +9,10 @@ const { authenticate, authorize, canAccessOrder } = require('../middleware/auth'
 const { sendError } = require('../errors');
 
 const router = express.Router();
-const STATUSES = ['pending', 'assigned', 'picked_up', 'in_transit', 'delivered', 'cancelled'];
+const STATUSES = ['pending', 'assigned', 'ready', 'picked_up', 'delivered', 'cancelled'];
 const TRANSITIONS = {
-  pending: ['assigned', 'cancelled'], assigned: ['picked_up', 'cancelled'],
-  picked_up: ['in_transit', 'delivered'], in_transit: ['delivered'], delivered: [], cancelled: [],
+  pending: ['assigned', 'cancelled'], assigned: ['ready', 'cancelled'],
+  ready: ['picked_up', 'cancelled'], picked_up: ['delivered'], delivered: [], cancelled: [],
 };
 
 router.post('/orders', authenticate(), authorize('customer'), asyncRoute(async (req, res) => {
@@ -31,14 +32,18 @@ router.post('/orders', authenticate(), authorize('customer'), asyncRoute(async (
   const restaurant = await db.query('SELECT id FROM restaurants WHERE id=$1', [restaurant_id]);
   if (!restaurant.rows.length) return sendError(res, 404, 'NOT_FOUND', 'Restaurant not found');
 
+  const requestHash = crypto.createHash('sha256').update(JSON.stringify({actor_id:req.auth.actor_id,restaurant_id,items,delivery_address,lat,lng,total})).digest('hex');
   const client = await db.connect();
   let order;
   try {
     await client.query('BEGIN');
-    const prior = await client.query('SELECT order_id FROM idempotency_keys WHERE idempotency_key = $1', [key]);
+    const prior = await client.query('SELECT order_id,request_hash FROM idempotency_keys WHERE idempotency_key = $1', [key]);
     if (prior.rows.length) {
-      await client.query('ROLLBACK');
-      return sendError(res, 409, 'IDEMPOTENCY_CONFLICT', 'Duplicate Idempotency-Key', { order_id: prior.rows[0].order_id });
+      const existing = await client.query('SELECT * FROM orders WHERE id=$1', [prior.rows[0].order_id]);
+      await client.query('COMMIT');
+      if (existing.rows[0]?.customer_id !== req.auth.actor_id || prior.rows[0].request_hash !== requestHash)
+        return sendError(res, 409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used for a different request');
+      return res.status(200).json(orderFromRow(existing.rows[0]));
     }
     const id = uuidv4();
     const inserted = await client.query(
@@ -46,11 +51,7 @@ router.post('/orders', authenticate(), authorize('customer'), asyncRoute(async (
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [id, req.auth.actor_id, restaurant_id, JSON.stringify(items), delivery_address, lat, lng, total]
     );
-    await client.query('INSERT INTO idempotency_keys (idempotency_key, order_id) VALUES ($1,$2)', [key, id]);
-    await client.query(
-      'INSERT INTO outbox_events(event_type, payload) VALUES ($1, $2)',
-      ['dispatch', JSON.stringify({ order_id: id, restaurant_id, lat: Number(lat), lng: Number(lng) })]
-    );
+    await client.query('INSERT INTO idempotency_keys (idempotency_key, order_id, request_hash) VALUES ($1,$2,$3)', [key, id, requestHash]);
     await client.query('COMMIT');
     order = orderFromRow(inserted.rows[0]);
   } catch (error) {
@@ -91,19 +92,31 @@ router.post('/orders/:id/status', authenticate(), asyncRoute(async (req, res) =>
     const permitted = req.auth.role === 'admin' ||
       (req.auth.role === 'customer' && status === 'cancelled' && current.customer_id === req.auth.actor_id && current.status === 'pending') ||
       (req.auth.role === 'restaurant' && current.restaurant_id === req.auth.actor_id &&
-        ((status === 'assigned' && current.status === 'pending') || (status === 'cancelled' && ['pending', 'assigned'].includes(current.status)))) ||
-      (req.auth.role === 'rider' && current.rider_id === req.auth.actor_id && ['picked_up', 'in_transit', 'delivered'].includes(status));
+        ((status === 'assigned' && current.status === 'pending') || (status === 'ready' && current.status === 'assigned') ||
+         (status === 'cancelled' && ['pending', 'assigned'].includes(current.status)))) ||
+      (req.auth.role === 'rider' && current.rider_id === req.auth.actor_id &&
+        ((status === 'picked_up' && current.status === 'ready') || (status === 'delivered' && current.status === 'picked_up')));
     if (!permitted) { await client.query('ROLLBACK'); return sendError(res, 403, 'FORBIDDEN', 'Your role cannot make this order status change'); }
     if (!TRANSITIONS[current.status]?.includes(status)) {
       await client.query('ROLLBACK');
       return sendError(res, 409, 'ILLEGAL_TRANSITION', `Cannot change ${current.status} to ${status}`);
     }
+    if (status === 'assigned' && existing.rows[0].payment_status !== 'completed') {
+      await client.query('ROLLBACK');
+      return sendError(res, 409, 'PAYMENT_REQUIRED', 'Order can be accepted only after payment succeeds');
+    }
     const updated = await client.query(
       `UPDATE orders SET status=$1::varchar,
+         accepted_at=CASE WHEN $1::varchar='assigned' THEN NOW() ELSE accepted_at END,
          assigned_at=CASE WHEN $1::varchar='assigned' THEN NOW() ELSE assigned_at END,
+         ready_at=CASE WHEN $1::varchar='ready' THEN NOW() ELSE ready_at END,
          delivered_at=CASE WHEN $1::varchar='delivered' THEN NOW() ELSE delivered_at END
        WHERE id=$2 RETURNING *`, [status, id]
     );
+    if (status === 'ready' && !existing.rows[0].rider_id) {
+      await client.query('INSERT INTO outbox_events(event_type,payload) VALUES($1,$2)',
+        ['dispatch', JSON.stringify({order_id:id,restaurant_id:current.restaurant_id,lat:current.lat,lng:current.lng})]);
+    }
     await client.query('COMMIT');
     order = orderFromRow(updated.rows[0]);
   } catch (error) {
@@ -113,6 +126,7 @@ router.post('/orders/:id/status', authenticate(), asyncRoute(async (req, res) =>
     client.release();
   }
   await redis.setEx(`order:${id}`, 86_400, JSON.stringify(order));
+  if (status === 'delivered' && order.rider_id) await redis.hDel('rider:' + order.rider_id + ':orders', id);
   await publishSSE(id, { type: status === 'delivered' ? 'delivered' : 'status_change', order });
   return res.json(order);
 }));
@@ -127,6 +141,13 @@ router.get('/orders/:id/track', authenticate({ allowQueryToken: true }), asyncRo
     cached = JSON.stringify(orderFromRow(result.rows[0]));
   }
   if (!canAccessOrder(req.auth, JSON.parse(cached))) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
+  let riderLocation = null;
+  if (order.rider_id) {
+    const position = await redis.hGetAll('rider:' + order.rider_id);
+    if (position.lat && Date.now() - Number(position.last_ping || 0) <= 60_000) {
+      riderLocation = { lat: Number(position.lat), lng: Number(position.lng), reported_at: new Date(Number(position.last_ping)).toISOString() };
+    }
+  }
   res.status(200);
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();

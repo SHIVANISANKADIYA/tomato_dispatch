@@ -10,6 +10,7 @@ const redis = require('./redis');
 const ordersRouter = require('./routes/orders');
 const ridersRouter = require('./routes/riders');
 const paymentsRouter = require('./routes/payments');
+const supportRouter = require('./routes/support');
 const evalRouter = require('./routes/eval');
 const { initSSE } = require('../realtime/sse');
 const auth = require('./auth');
@@ -35,7 +36,7 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.use('/api', authRouter, ordersRouter, ridersRouter, paymentsRouter);
+app.use('/api', authRouter, ordersRouter, ridersRouter, paymentsRouter, supportRouter);
 if (process.env.ENABLE_TEST_HOOK === 'true') app.use('/api', evalRouter);
 app.use((req, res) => sendError(res, 404, 'NOT_FOUND', 'Endpoint not found'));
 app.use((error, req, res, next) => {

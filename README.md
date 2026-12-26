@@ -94,3 +94,14 @@ With the Docker Compose services running, open another PowerShell window in the 
 ## Notes for deployment
 
 This project is a local development baseline. Before a public deployment, add customer and operator authentication, authorization, rate limits, production secret management, real payment provider verification, monitoring, and database backups. Disable `ENABLE_TEST_HOOK` outside local development.
+
+
+## Order lifecycle and support
+
+Orders move through pending (placed) ? assigned (accepted) ? ready ? picked_up ? delivered. Customer cancellation is allowed while pending; restaurant cancellation is allowed before pickup. Restaurant acceptance is blocked until a verified payment succeeds.
+
+Rider location pings are kept in Redis GEO and expire from availability after 60 seconds without a ping. Ready orders are offered to the nearest eligible rider within DISPATCH_RADIUS_KM. Each offer expires after 30 seconds, then the dispatcher tries another rider. PostgreSQL stores offers and serializes capacity reservations.
+
+Authenticated clients can subscribe at /api/orders/{id}/track; status and rider-location events include a recalculated ETA when a rider is assigned. POST /api/support/ask answers using a database order-facts tool and only reports fields present in the order. Admins can query /api/support/delays and store a classification with /api/support/orders/{id}/classify-delay.
+
+Set WEBHOOK_SECRET (or PAYMENT_WEBHOOK_SECRET) to the same secret used by the mock payment sender. Payment webhook bodies must include the order total in integer cents, and signatures cover the exact raw request bytes.
