@@ -1,0 +1,9 @@
+.tracking-page { max-width: 760px; margin: 3rem auto; padding: 1rem; min-height: 45vh; }
+.tracking-page .eyebrow { color: var(--primary-red); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.tracking-page h1 { margin: .4rem 0; }
+.tracking-id, .tracking-address { color: var(--text-light); overflow-wrap: anywhere; }
+.tracking-card { display: flex; align-items: center; gap: 1rem; margin: 2rem 0 1rem; padding: 1.5rem; background: var(--bg-white); border: 1px solid var(--border-color); border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+.tracking-card h2 { text-transform: capitalize; margin-bottom: .25rem; }
+.tracking-card p, .tracking-message { color: var(--text-light); }
+.status-dot { flex: 0 0 16px; width: 16px; height: 16px; background: var(--success); border-radius: 50%; box-shadow: 0 0 0 6px #d1fae5; }
+.tracking-back { display: inline-block; margin-top: 1.5rem; color: var(--primary-red); font-weight: 700; }
