@@ -1,0 +1,7 @@
+{
+  "items": [{ "name": "Test meal", "quantity": 1, "price": 1500 }],
+  "delivery_address": "123 Test Street",
+  "lat": 40.7128,
+  "lng": -74.006,
+  "total": 1500
+}

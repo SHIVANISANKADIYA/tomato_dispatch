@@ -1,0 +1,251 @@
+openapi: 3.0.3
+info:
+  title: Tomato Delivery Dispatch API
+  version: 1.0.0
+  description: Order creation, dispatch offers, rider locations and live order tracking.
+servers:
+  - url: http://localhost:3000
+    description: Local development
+tags:
+  - name: Orders
+  - name: Riders
+  - name: Payments
+  - name: Testing
+paths:
+  /health:
+    get:
+      summary: Check API and dependency health
+      responses:
+        '200': { description: Dependencies healthy }
+        '503': { description: Dependency unavailable }
+  /api/orders:
+    post:
+      tags: [Orders]
+      summary: Create an order
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, restaurant_id, items, delivery_address, lat, lng, total]
+              properties:
+                customer_id: { type: string, format: uuid }
+                restaurant_id: { type: string, format: uuid }
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [name, quantity, price]
+                    properties:
+                      name: { type: string }
+                      quantity: { type: integer, minimum: 1 }
+                      price: { type: integer, minimum: 0, description: Integer cents }
+                delivery_address: { type: string }
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+                total: { type: integer, minimum: 0, description: Integer cents }
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { description: Invalid request }
+        '409': { description: Idempotency key already used }
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Get order details
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Order details
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '404': { description: Order not found }
+  /api/orders/{id}/status:
+    post:
+      tags: [Orders]
+      summary: Move an order to its next valid status
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [pending, assigned, picked_up, in_transit, delivered, cancelled]
+      responses:
+        '200': { description: Status changed }
+        '400': { description: Invalid status }
+        '404': { description: Order not found }
+        '409': { description: Invalid status transition }
+  /api/orders/{id}/track:
+    get:
+      tags: [Orders]
+      summary: Subscribe to live order updates using Server-Sent Events
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Event stream. Each event has an event type and JSON data.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '404': { description: Order not found }
+  /api/riders/{id}/location:
+    post:
+      tags: [Riders]
+      summary: Save a rider location ping
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+                accuracy: { type: number, minimum: 0 }
+      responses:
+        '200': { description: Location accepted }
+        '404': { description: Active rider not found }
+  /api/riders/{id}/offers:
+    get:
+      tags: [Riders]
+      summary: List pending delivery offers
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      responses:
+        '200':
+          description: Pending offers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        offer_id: { type: string, format: uuid }
+                        order_id: { type: string, format: uuid }
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      tags: [Riders]
+      summary: Accept a delivery offer
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+        - in: path
+          name: offerId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Offer accepted }
+        '404': { description: Offer or order not found }
+        '409': { description: Order already assigned }
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Verify and process a payment event
+      description: Signature header is t=unix_seconds,v1=hex_hmac_sha256(secret, timestamp + dot + exact raw request body).
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: { type: string }
+                type: { type: string, enum: [payment.succeeded, payment.failed] }
+                data:
+                  type: object
+                  required: [order_id]
+                  properties:
+                    order_id: { type: string, format: uuid }
+                    amount: { type: integer }
+      responses:
+        '200': { description: Event processed or duplicate ignored }
+        '400': { description: Invalid payload or expired signature }
+        '401': { description: Invalid signature }
+  /api/eval/actors:
+    post:
+      tags: [Testing]
+      summary: Create local test actors
+      description: Available only when ENABLE_TEST_HOOK=true. Keep disabled outside local development.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [riders, restaurants, customers]
+              properties:
+                riders: { type: integer, minimum: 1, maximum: 100 }
+                restaurants: { type: integer, minimum: 1, maximum: 100 }
+                customers: { type: integer, minimum: 1, maximum: 100 }
+                rider_capacity: { type: number, default: 2 }
+                near:
+                  type: object
+                  properties:
+                    lat: { type: number }
+                    lng: { type: number }
+      responses:
+        '201': { description: Test actors created }
+        '400': { description: Invalid actor counts }
+components:
+  parameters:
+    OrderId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+    RiderId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        restaurant_id: { type: string, format: uuid }
+        items: { type: array, items: { type: object } }
+        delivery_address: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+        status: { type: string, enum: [pending, assigned, picked_up, in_transit, delivered, cancelled] }
+        rider_id: { type: string, format: uuid, nullable: true }
+        eta: { type: string, format: date-time, nullable: true }
+        total: { type: integer, description: Integer cents }
+        payment_status: { type: string }
+        created_at: { type: string, format: date-time }
+        assigned_at: { type: string, format: date-time, nullable: true }
+        delivered_at: { type: string, format: date-time, nullable: true }
