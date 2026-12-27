@@ -9,6 +9,19 @@ function validCoordinates(lat, lng) {
     Number.isFinite(Number(lng)) && Number(lng) >= -180 && Number(lng) <= 180;
 }
 
+const DB_TO_API_STATUS = {
+  pending: 'PLACED',
+  assigned: 'ACCEPTED',
+  ready: 'READY',
+  picked_up: 'PICKED_UP',
+  delivered: 'DELIVERED',
+  cancelled: 'CANCELLED',
+};
+
+function apiStatus(status) {
+  return DB_TO_API_STATUS[status] || status;
+}
+
 function orderFromRow(row) {
   return {
     id: row.id,
@@ -18,7 +31,7 @@ function orderFromRow(row) {
     delivery_address: row.delivery_address,
     lat: Number(row.lat),
     lng: Number(row.lng),
-    status: row.status,
+    status: apiStatus(row.status),
     rider_id: row.rider_id,
     eta: row.eta,
     total: Number(row.total),
@@ -33,4 +46,4 @@ function isValidUuid(value) {
   return typeof value === 'string' && isUuid(value);
 }
 
-module.exports = { asyncRoute, validCoordinates, orderFromRow, isValidUuid };
+module.exports = { asyncRoute, validCoordinates, orderFromRow, apiStatus, isValidUuid };

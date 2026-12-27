@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
 const redis = require('../redis');
 const db = require('../db');
-const { asyncRoute, validCoordinates, orderFromRow, isValidUuid } = require('../utils');
+const { asyncRoute, validCoordinates, orderFromRow, apiStatus, isValidUuid } = require('../utils');
 const { publishSSE, subscribeOrder } = require('../../realtime/sse');
 const { authenticate, authorize, canAccessOrder } = require('../middleware/auth');
 const { sendError } = require('../errors');
@@ -78,7 +78,7 @@ router.get('/orders/:id', authenticate(), asyncRoute(async (req, res) => {
   if (!isValidUuid(req.params.id)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid order id');
   const cached = await redis.get(`order:${req.params.id}`);
   const result = cached ? null : await db.query('SELECT * FROM orders WHERE id = $1', [req.params.id]);
-  const order = cached ? JSON.parse(cached) : (result.rows.length ? orderFromRow(result.rows[0]) : null);
+  const order = cached ? { ...JSON.parse(cached), status: apiStatus(JSON.parse(cached).status) } : (result.rows.length ? orderFromRow(result.rows[0]) : null);
   if (!order || !canAccessOrder(req.auth, order)) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
   await redis.setEx(`order:${order.id}`, 86_400, JSON.stringify(order));
   return res.json(order);
@@ -86,16 +86,20 @@ router.get('/orders/:id', authenticate(), asyncRoute(async (req, res) => {
 
 router.post('/orders/:id/status', authenticate(), asyncRoute(async (req, res) => {
   const { id } = req.params;
-  const { status } = req.body || {};
+  const requestedStatus = req.body?.status;
+  const status = ({
+    PLACED:'pending', ACCEPTED:'assigned', READY:'ready', PICKED_UP:'picked_up', DELIVERED:'delivered', CANCELLED:'cancelled',
+    pending:'pending', assigned:'assigned', ready:'ready', picked_up:'picked_up', delivered:'delivered', cancelled:'cancelled',
+  })[requestedStatus];
   if (!isValidUuid(id)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid order id');
-  if (!STATUSES.includes(status)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid status');
+  if (!status || !STATUSES.includes(status)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid status');
   const client = await db.connect();
   let order;
   try {
     await client.query('BEGIN');
     const existing = await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [id]);
     if (!existing.rows.length) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
-    const current = orderFromRow(existing.rows[0]);
+    const current = existing.rows[0];
     if (!canAccessOrder(req.auth, current)) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
     const permitted = req.auth.role === 'admin' ||
       (req.auth.role === 'customer' && status === 'cancelled' && current.customer_id === req.auth.actor_id && current.status === 'pending') ||
@@ -148,7 +152,7 @@ router.get('/orders/:id/track', authenticate({ allowQueryToken: true }), asyncRo
     if (!result.rows.length) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
     cached = JSON.stringify(orderFromRow(result.rows[0]));
   }
-  const order = JSON.parse(cached);
+  const order = { ...JSON.parse(cached), status: apiStatus(JSON.parse(cached).status) };
   if (!canAccessOrder(req.auth, order)) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
   let riderLocation = null;
   if (order.rider_id) {

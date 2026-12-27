@@ -20,7 +20,7 @@ import requests
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--url", default=os.environ.get("TEST_API_URL", "http://127.0.0.1:3000"))
-parser.add_argument("--secret", default=os.environ.get("WEBHOOK_SECRET", "local-development-secret-change-me"))
+parser.add_argument("--secret", default=os.environ.get("WEBHOOK_SECRET", "whsec_aiopen_r2_test"))
 parser.add_argument("--orders", type=int, default=200)
 parser.add_argument("--riders", type=int, default=100)
 parser.add_argument("--duration", type=float, default=120, help="seconds over which to place orders")
@@ -51,7 +51,14 @@ def request(method, path, token=None, **kwargs):
     headers = kwargs.pop("headers", {})
     if token:
         headers["Authorization"] = "Bearer " + token
-    return session().request(method, base + path, headers=headers, timeout=20, **kwargs)
+    last_error = None
+    for attempt in range(4):
+        try:
+            return session().request(method, base + path, headers=headers, timeout=20, **kwargs)
+        except requests.RequestException as error:
+            last_error = error
+            time.sleep(0.2 * (attempt + 1))
+    raise last_error
 
 
 def check(response, label, expected=(200, 201)):
@@ -86,6 +93,18 @@ for index, rider in enumerate(riders):
     peak[rider["id"]] = 0
 
 
+def advance(order_id, token, target):
+    response = request("POST", "/api/orders/" + order_id + "/status", token, json={"status": target})
+    if response.status_code == 200:
+        return True
+    if response.status_code == 409:
+        current = request("GET", "/api/orders/" + order_id, token)
+        ranks = {"PLACED": 0, "ACCEPTED": 1, "READY": 2, "PICKED_UP": 3, "DELIVERED": 4}
+        if current.ok and ranks.get(current.json().get("status"), -1) >= ranks.get(target, 100):
+            return True
+    return check(response, "advance-" + target)
+
+
 def pay(order):
     event = {"id": "sim-" + uuid.uuid4().hex, "type": "payment.succeeded",
              "data": {"order_id": order["id"], "amount": order["total"]}}
@@ -114,13 +133,11 @@ def place(index):
     order = created.json()
     if not check(pay(order), "payment"):
         return None
-    for status in ("assigned", "ready"):
+    for status in ("ACCEPTED", "READY"):
         if status == "ready":
             with lock:
                 ready_at[order["id"]] = time.time()
-        response = request("POST", "/api/orders/" + order["id"] + "/status",
-                           restaurant["token"], json={"status": status})
-        if not check(response, status):
+        if not advance(order["id"], restaurant["token"], status):
             return None
     return {"order": order, "customer": customer, "restaurant": restaurant}
 
@@ -160,17 +177,15 @@ def rider_loop(rider):
                         held[rider["id"]].add(offer["order_id"])
                         peak[rider["id"]] = max(peak[rider["id"]], len(held[rider["id"]]))
                         assignment_delays.append(time.time() - ready_at.get(offer["order_id"], time.time()))
-                    jobs[offer["order_id"]] = [time.time() + random.uniform(2, 5), "picked_up", rider]
+                    jobs[offer["order_id"]] = [time.time() + random.uniform(2, 5), "PICKED_UP", rider]
             now = time.time()
             for order_id, (due, status, owner) in list(jobs.items()):
                 if now < due:
                     continue
-                response = request("POST", "/api/orders/" + order_id + "/status",
-                                   owner["token"], json={"status": status})
-                if not check(response, "advance-order"):
+                if not advance(order_id, owner["token"], status):
                     jobs.pop(order_id, None)
                     continue
-                if status == "picked_up":
+                if status == "PICKED_UP":
                     jobs[order_id] = [now + random.uniform(3, 8), "delivered", owner]
                 else:
                     with lock:
@@ -180,7 +195,7 @@ def rider_loop(rider):
         except requests.RequestException as error:
             with lock:
                 errors.append(("rider-loop", 0, str(error)[:250]))
-        time.sleep(0.35)
+        time.sleep(0.75)
 
 
 threads = [threading.Thread(target=rider_loop, args=(rider,), daemon=True) for rider in riders]

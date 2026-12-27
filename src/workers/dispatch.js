@@ -15,7 +15,7 @@ function distanceKm(aLat, aLng, bLat, bLng) {
 }
 
 async function dispatch(payload) {
-  const orderResult = await db.query("SELECT id,restaurant_id,lat,lng FROM orders WHERE id=$1 AND status='ready' AND rider_id IS NULL", [payload.order_id]);
+  const orderResult = await db.query("SELECT o.id,o.restaurant_id,COALESCE(r.lat,o.lat) AS lat,COALESCE(r.lng,o.lng) AS lng FROM orders o JOIN restaurants r ON r.id=o.restaurant_id WHERE o.id=$1 AND o.status='ready' AND o.rider_id IS NULL", [payload.order_id]);
   if (!orderResult.rows.length) return;
   const order = orderResult.rows[0];
   await db.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE order_id=$1 AND status='pending' AND expires_at<=NOW()", [order.id]);
@@ -25,13 +25,18 @@ async function dispatch(payload) {
   const triedResult = await db.query('SELECT rider_id FROM dispatch_offers WHERE order_id=$1', [order.id]);
   const tried = new Set(triedResult.rows.map(row => row.rider_id));
   const riders = await db.query('SELECT id,max_capacity FROM riders WHERE restaurant_id=$1 AND is_active=TRUE', [order.restaurant_id]);
+  const eligible = new Map(riders.rows.map((rider) => [rider.id, Number(rider.max_capacity)]));
+  const radiusKm = Number(process.env.DISPATCH_RADIUS_KM || 5);
+  const nearby = await redis.sendCommand([
+    'GEOSEARCH', 'riders:locations', 'FROMLONLAT', String(order.lng), String(order.lat),
+    'BYRADIUS', String(radiusKm), 'km', 'ASC', 'WITHDIST',
+  ]);
   const candidates = [];
-  for (const rider of riders.rows) {
-    if (tried.has(rider.id)) continue;
-    const location = await redis.hGetAll('rider:' + rider.id);
+  for (const [riderId, distanceValue] of nearby || []) {
+    if (!eligible.has(riderId) || tried.has(riderId)) continue;
+    const location = await redis.hGetAll('rider:' + riderId);
     if (!location.lat || Date.now()-Number(location.last_ping||0)>60_000) continue;
-    const distance = distanceKm(Number(order.lat),Number(order.lng),Number(location.lat),Number(location.lng));
-    if (distance <= Number(process.env.DISPATCH_RADIUS_KM || 5)) candidates.push({id:rider.id,max_capacity:Number(rider.max_capacity),distance});
+    candidates.push({id:riderId,max_capacity:eligible.get(riderId),distance:Number(distanceValue)});
   }
   candidates.sort((a,b)=>a.distance-b.distance);
   for (const candidate of candidates) {
@@ -59,7 +64,7 @@ async function dispatch(payload) {
 
 async function retryReadyOrders() {
   await db.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE status='pending' AND expires_at<=NOW()");
-  const result=await db.query("SELECT id FROM orders WHERE status='ready' AND rider_id IS NULL ORDER BY ready_at NULLS LAST LIMIT 100");
+  const result=await db.query("SELECT id FROM orders WHERE status='ready' AND rider_id IS NULL ORDER BY ready_at DESC NULLS LAST LIMIT 100");
   for(const row of result.rows) await dispatch({order_id:row.id});
 }
 

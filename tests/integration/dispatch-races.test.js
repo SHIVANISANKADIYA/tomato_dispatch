@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 const base = (process.env.TEST_API_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
-const webhookSecret = process.env.WEBHOOK_SECRET || 'local-development-secret-change-me';
+const webhookSecret = process.env.WEBHOOK_SECRET || 'whsec_aiopen_r2_test';
 
 async function call(path, { method = 'GET', token, body, headers = {} } = {}) {
   const response = await fetch(base + path, {
@@ -51,7 +51,7 @@ test('dispatch race keeps one offer per order and rider capacity within bounds',
   assert.ok(duplicateCalls.every(({ response }) => response.status === 200 || response.status === 201));
   assert.equal(new Set(duplicateCalls.map(({ data }) => data.id)).size, 1);
   const cancelled = await call('/api/orders/' + duplicateCalls[0].data.id + '/status', {
-    method: 'POST', token: customer.token, body: { status: 'cancelled' },
+    method: 'POST', token: customer.token, body: { status: 'CANCELLED' },
   });
   assert.equal(cancelled.response.status, 200, JSON.stringify(cancelled.data));
 
@@ -67,6 +67,7 @@ test('dispatch race keeps one offer per order and rider capacity within bounds',
     });
     assert.equal(created.response.status, 201, JSON.stringify(created.data));
     const order = created.data;
+    assert.equal(order.status, 'PLACED');
     orders.push({ ...order, customer: orderCustomer });
 
     const event = { id: 'it-' + crypto.randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } };
@@ -80,7 +81,7 @@ test('dispatch race keeps one offer per order and rider capacity within bounds',
     });
     assert.equal(payment.status, 200, await payment.text());
 
-    for (const status of ['assigned', 'ready']) {
+    for (const status of ['ACCEPTED', 'READY']) {
       const moved = await call('/api/orders/' + order.id + '/status', {
         method: 'POST', token: restaurant.token, body: { status },
       });
@@ -122,7 +123,7 @@ test('dispatch race keeps one offer per order and rider capacity within bounds',
   }
   assert.ok([...counts.values()].every((count) => count <= 2), 'rider capacity must not be exceeded');
   for (const { rider, offer } of offers) {
-    for (const status of ['picked_up', 'delivered']) {
+    for (const status of ['PICKED_UP', 'DELIVERED']) {
       const moved = await call('/api/orders/' + offer.order_id + '/status', {
         method: 'POST', token: rider.token, body: { status },
       });

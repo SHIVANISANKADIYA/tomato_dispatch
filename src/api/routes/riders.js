@@ -43,7 +43,7 @@ router.get('/riders/:id/offers', authenticate(), authorize('rider'), asyncRoute(
   const { id } = req.params;
   if (!isValidUuid(id)) return sendError(res, 400, 'VALIDATION_ERROR', 'Invalid rider id');
   if (req.auth.actor_id !== id) return sendError(res, 403, 'FORBIDDEN', 'Riders can view only their own offers');
-  const offersData = await db.query("SELECT id AS offer_id,order_id,expires_at FROM dispatch_offers WHERE rider_id=$1 AND status='pending' AND expires_at>NOW() ORDER BY created_at", [id]);
+  const offersData = await db.query("SELECT id AS offer_id,order_id FROM dispatch_offers WHERE rider_id=$1 AND status='pending' AND expires_at>NOW() ORDER BY created_at", [id]);
   return res.json({ offers: offersData.rows });
 }));
 

@@ -2,7 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const redis = require('../redis');
-const { asyncRoute, isValidUuid } = require('../utils');
+const { asyncRoute, apiStatus, isValidUuid } = require('../utils');
 const { authenticate, authorize, canAccessOrder } = require('../middleware/auth');
 const { sendError } = require('../errors');
 
@@ -69,7 +69,7 @@ router.post('/support/ask', authenticate(), asyncRoute(async (req, res) => {
     answer,
     source: 'order_data',
     order_id: order.id,
-    status: order.status,
+    status: apiStatus(order.status),
     eta: order.eta || null,
     rider_location: order.rider_location || null,
     tool_calls: [{ name: 'get_order_facts', result: 'success' }],
@@ -81,7 +81,7 @@ router.get('/support/delays', authenticate(), authorize('admin'), asyncRoute(asy
     "SELECT id,rider_id,status,created_at,eta FROM orders WHERE status NOT IN ('delivered','cancelled') AND created_at<NOW()-INTERVAL '30 minutes' ORDER BY created_at LIMIT 200"
   );
   const orders = result.rows.map((order) => ({
-    order_id: order.id, status: order.status, delay_type: classifyDelay(order),
+    order_id: order.id, status: apiStatus(order.status), delay_type: classifyDelay(order),
     created_at: order.created_at, eta: order.eta,
   }));
   return res.json({ orders, count: orders.length });
