@@ -15,6 +15,7 @@ const evalRouter = require('./routes/eval');
 const { initSSE } = require('../realtime/sse');
 const auth = require('./auth');
 const authRouter = require('./routes/auth');
+const adminRouter = require('./routes/admin');
 const { sendError } = require('./errors');
 
 const app = express();
@@ -36,7 +37,7 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.use('/api', authRouter, ordersRouter, ridersRouter, paymentsRouter, supportRouter);
+app.use('/api', authRouter, adminRouter, ordersRouter, ridersRouter, paymentsRouter, supportRouter);
 if (process.env.ENABLE_TEST_HOOK === 'true') app.use('/api', evalRouter);
 app.use((req, res) => sendError(res, 404, 'NOT_FOUND', 'Endpoint not found'));
 app.use((error, req, res, next) => {

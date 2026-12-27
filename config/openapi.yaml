@@ -17,7 +17,7 @@ paths:
     post:
       tags: [Auth]
       summary: Register a customer account and receive a JWT
-      description: Customer self-registration only. Restaurant and rider users are provisioned by trusted local tooling; the admin account is bootstrapped from environment settings.
+      description: Customer self-registration only. Rider accounts are provisioned by an authenticated admin; the admin account is bootstrapped from environment settings.
       requestBody:
         required: true
         content:
@@ -66,6 +66,38 @@ paths:
       responses:
         '200': { description: Dependencies healthy }
         '503': { description: Dependency unavailable }
+  /api/admin/riders/restaurants:
+    get:
+      tags: [Auth]
+      summary: List restaurants available for rider registration
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Restaurant choices }
+        '403': { description: Admin role required }
+  /api/admin/riders:
+    post:
+      tags: [Auth]
+      summary: Register a rider account as an admin
+      description: Creates the rider and login account. The generated temporary password is returned once.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, phone, restaurant_id]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 255 }
+                email: { type: string, format: email, maxLength: 255 }
+                phone: { type: string, minLength: 7, maxLength: 20 }
+                restaurant_id: { type: string, format: uuid }
+                capacity: { type: integer, minimum: 1, maximum: 10, default: 2 }
+      responses:
+        '201': { description: Rider registered with a one-time temporary password }
+        '400': { description: Invalid rider details }
+        '403': { description: Admin role required }
+        '409': { description: Email already registered }
   /api/orders:
     post:
       tags: [Orders]

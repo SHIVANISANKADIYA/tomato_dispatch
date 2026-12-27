@@ -16,8 +16,9 @@ function LoginPage() {
     event.preventDefault();
     setBusy(true);
     try {
-      await login(email, password);
-      navigate(location.state?.from?.pathname || '/shop', { replace: true });
+      const session = await login(email, password);
+      const defaultPath = session.user.role === 'admin' ? '/admin/riders' : session.user.role === 'rider' ? '/rider' : '/shop';
+      navigate(location.state?.from?.pathname || defaultPath, { replace: true });
     } catch (error) {
       toast.error(error.message);
     } finally {

@@ -49,7 +49,7 @@ function TrackingPage() {
     ['initial_state', 'status_change', 'delivered', 'assigned', 'location_update', 'payment_confirmed'].forEach((name) => {
       events.addEventListener(name, updateFromEvent);
     });
-    events.onerror = () => { if (active) setError('Live tracking disconnected. Reconnectingâ€¦'); };
+    events.onerror = () => { if (active) setError('Live tracking disconnected. Reconnecting...'); };
 
     return () => {
       active = false;
@@ -144,7 +144,7 @@ function TrackingPage() {
   };
 
   const etaText = eta ? new Date(eta).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Waiting for rider location';
-  const statusText = order ? order.status.replaceAll('_', ' ').toLowerCase() : 'Loading orderâ€¦';
+  const statusText = order ? order.status.replaceAll('_', ' ').toLowerCase() : 'Loading order...';
 
   return (
     <section className="tracking-page">
@@ -169,7 +169,7 @@ function TrackingPage() {
               <p>Latitude {Number(riderLocation.lat).toFixed(5)}, longitude {Number(riderLocation.lng).toFixed(5)}</p>
               <a href={'https://maps.google.com/?q=' + riderLocation.lat + ',' + riderLocation.lng} target="_blank" rel="noreferrer">View rider on map</a>
             </>
-          ) : <p>{order?.rider_id ? 'Waiting for the riderâ€™s next location pingâ€¦' : 'A rider will appear here after accepting the delivery.'}</p>}
+          ) : <p>{order?.rider_id ? 'Waiting for the next rider location ping...' : 'A rider will appear here after accepting the delivery.'}</p>}
         </section>
       </div>
       {order?.status === 'CANCELLED' && <p className="tracking-message" role="status">This order was cancelled.</p>}

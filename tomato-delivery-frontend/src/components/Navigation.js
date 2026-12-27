@@ -23,9 +23,9 @@ function Navigation() {
           <Link to="/" className="nav-link" onClick={() => setIsOpen(false)}>
             Home
           </Link>
-          <Link to="/shop" className="nav-link" onClick={() => setIsOpen(false)}>
-            Shop
-          </Link>
+          {user?.role !== 'rider' && user?.role !== 'admin' && <Link to="/shop" className="nav-link" onClick={() => setIsOpen(false)}>Shop</Link>}
+          {user?.role === 'rider' && <Link to="/rider" className="nav-link" onClick={() => setIsOpen(false)}>Rider location</Link>}
+          {user?.role === 'admin' && <Link to="/admin/riders" className="nav-link" onClick={() => setIsOpen(false)}>Register rider</Link>}
           <a href="#about" className="nav-link" onClick={() => setIsOpen(false)}>
             About
           </a>

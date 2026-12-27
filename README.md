@@ -64,6 +64,16 @@ The repository also retains the earlier Python implementation in `app/` with its
 
 Checkout is a demo: it creates a dispatch order and does not process a real payment. It uses a fixed sample coordinate for delivery. Do not expose the test actor endpoint or local secrets in a public deployment.
 
+## Registering and using a real rider
+
+1. Sign in with the admin email and password configured in `.env`.
+2. Open `http://localhost:8080/admin/riders`, choose an existing restaurant, and enter the rider's name, email, and phone number.
+3. Copy the generated temporary password and share it with the rider privately. The app shows it only once.
+4. The rider signs in at `http://localhost:8080/login` on their phone. They are sent to `/rider`, tap **Start sharing location**, and allow GPS access.
+5. Keep the page open during deliveries. The phone's coordinates are sent to the authenticated rider location API; order tracking receives updates over SSE.
+
+Phone number is contact information; the rider signs in with email and the temporary password. Browser GPS requires HTTPS (localhost is allowed), permission, and an active page. Background and battery settings can pause updates. The admin screen requires at least one restaurant record.
+
 ## API routes
 
 - `POST /api/auth/register` — self-register a customer and receive a JWT.

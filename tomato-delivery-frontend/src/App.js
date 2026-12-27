@@ -12,6 +12,8 @@ import ShopPage from './pages/ShopPage';
 import CartPage from './pages/CartPage';
 import CheckoutPage from './pages/CheckoutPage';
 import TrackingPage from './pages/TrackingPage';
+import AdminRidersPage from './pages/AdminRidersPage';
+import RiderLocationPage from './pages/RiderLocationPage';
 import './styles/App.css';
 
 function App() {
@@ -29,6 +31,8 @@ function App() {
               <Route path="/cart" element={<CartPage />} />
               <Route path="/checkout" element={<ProtectedRoute><CheckoutPage /></ProtectedRoute>} />
               <Route path="/tracking/:orderId" element={<ProtectedRoute><TrackingPage /></ProtectedRoute>} />
+              <Route path="/admin/riders" element={<ProtectedRoute role="admin"><AdminRidersPage /></ProtectedRoute>} />
+              <Route path="/rider" element={<ProtectedRoute role="rider"><RiderLocationPage /></ProtectedRoute>} />
             </Routes>
           </main>
           <Footer />

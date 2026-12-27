@@ -19,3 +19,7 @@
 
 .cancel-order-btn { margin-top: 1rem; padding: .75rem 1rem; color: #b42318; background: #fff; border: 1px solid #b42318; border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
 .cancel-order-btn:disabled { opacity: .6; cursor: wait; }
+
+.rider-credentials { margin-top: 1rem; padding: 1rem; background: #ecfdf3; border: 1px solid #a6f4c5; border-radius: 8px; overflow-wrap: anywhere; }
+.rider-credentials h2 { margin: 0 0 .75rem; font-size: 1.1rem; }
+.rider-credentials code { user-select: all; }
