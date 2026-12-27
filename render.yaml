@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: oregon
-    buildCommand: npm ci
+    buildCommand: npm install --omit=dev
     startCommand: npm run start:render
     healthCheckPath: /health
     envVars:
