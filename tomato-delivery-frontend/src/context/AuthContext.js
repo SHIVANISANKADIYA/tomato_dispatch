@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
+import { API_URL } from '../api';
 
 const AuthContext = createContext(null);
-import { API_URL } from '../api';
 const SESSION_KEY = 'tomato-auth-session';
 
 function readSession() {

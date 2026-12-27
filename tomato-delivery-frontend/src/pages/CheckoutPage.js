@@ -4,8 +4,8 @@ import toast from 'react-hot-toast';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import '../styles/CheckoutPage.css';
-
 import { API_URL } from '../api';
+
 const DELIVERY_FEE = 2.99;
 
 function CheckoutPage() {
