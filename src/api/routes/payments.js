@@ -5,8 +5,36 @@ const redis = require('../redis');
 const { asyncRoute, isValidUuid } = require('../utils');
 const { publishSSE } = require('../../realtime/sse');
 const { sendError } = require('../errors');
+const { authenticate, authorize } = require('../middleware/auth');
 
 const router = express.Router();
+
+router.post('/payments/mock/charge', authenticate(), authorize('customer'), asyncRoute(async (req, res) => {
+  if (process.env.ENABLE_MOCK_PAYMENTS !== 'true') return sendError(res, 404, 'NOT_FOUND', 'Mock payment provider is disabled');
+  const orderId = req.body?.order_id;
+  if (!isValidUuid(orderId)) return sendError(res, 400, 'VALIDATION_ERROR', 'Valid order_id is required');
+  const result = await db.query('SELECT id,customer_id,total,status,payment_status FROM orders WHERE id=$1', [orderId]);
+  if (!result.rows.length || result.rows[0].customer_id !== req.auth.actor_id) return sendError(res, 404, 'NOT_FOUND', 'Order not found');
+  const order = result.rows[0];
+  if (order.status === 'cancelled') return sendError(res, 409, 'ORDER_CANCELLED', 'Cannot pay for a cancelled order');
+  if (order.payment_status === 'completed') return res.json({ status: 'already_paid', order_id: order.id });
+  const secret = process.env.WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET;
+  if (!secret) return sendError(res, 503, 'NOT_CONFIGURED', 'Webhook secret is not configured');
+  const event = { id: 'mock_' + crypto.randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: Number(order.total) } };
+  const rawBody = JSON.stringify(event);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = crypto.createHmac('sha256', secret).update(String(timestamp) + '.').update(rawBody).digest('hex');
+  const port = Number(process.env.PORT || 3000);
+  const webhookResponse = await fetch('http://127.0.0.1:' + port + '/api/payments/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Signature': 't=' + timestamp + ',v1=' + signature },
+    body: rawBody,
+    signal: AbortSignal.timeout(5000),
+  });
+  const webhookResult = await webhookResponse.json().catch(() => ({}));
+  if (!webhookResponse.ok) return sendError(res, 502, 'MOCK_PROVIDER_FAILED', 'Mock provider could not confirm payment', webhookResult);
+  return res.status(200).json({ status: 'paid', order_id: order.id, payment_id: event.id });
+}));
 
 router.post('/payments/webhook', asyncRoute(async (req, res) => {
   const secret = process.env.WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET;

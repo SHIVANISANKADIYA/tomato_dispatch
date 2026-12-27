@@ -116,3 +116,10 @@ The 200-order / 100-rider simulator targets the Node API on port 3000 by default
     python scripts/simulate.py
 
 Use python scripts/simulate.py --orders 4 --riders 2 --duration 2 for a short run. The simulator uses the local Compose webhook secret by default; set WEBHOOK_SECRET if the API is configured with another value.
+
+
+## Frontend payment and tracking
+
+The checkout page uses the authenticated local mock payment provider at POST /api/payments/mock/charge. The provider signs and sends the existing payment webhook; it does not collect card details or charge real money. Set ENABLE_MOCK_PAYMENTS=true to enable this local demo route.
+
+The tracking page listens for initial state, status, assignment, and location_update SSE events. It renders the rider coordinates, a map link, last ping time, and the latest ETA. Rider clients must post location pings regularly for the coordinates and ETA to move.

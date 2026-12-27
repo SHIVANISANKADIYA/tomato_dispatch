@@ -217,6 +217,25 @@ paths:
         '200': { description: Offer accepted }
         '404': { description: Offer or order not found }
         '409': { description: Order already assigned }
+  /api/payments/mock/charge:
+    post:
+      tags: [Payments]
+      summary: Use the local mock provider to send a signed payment webhook
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id]
+              properties:
+                order_id: { type: string, format: uuid }
+      responses:
+        '200': { description: Mock payment approved or already completed }
+        '404': { description: Order not found or mock provider disabled }
+        '409': { description: Order cancelled }
+        '503': { description: Webhook secret is not configured }
   /api/payments/webhook:
     post:
       tags: [Payments]

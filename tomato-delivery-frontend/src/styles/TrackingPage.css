@@ -7,3 +7,12 @@
 .tracking-card p, .tracking-message { color: var(--text-light); }
 .status-dot { flex: 0 0 16px; width: 16px; height: 16px; background: var(--success); border-radius: 50%; box-shadow: 0 0 0 6px #d1fae5; }
 .tracking-back { display: inline-block; margin-top: 1.5rem; color: var(--primary-red); font-weight: 700; }
+
+.tracking-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+.tracking-detail-card { min-width: 0; padding: 1.25rem; background: var(--bg-white); border: 1px solid var(--border-color); border-radius: 12px; }
+.tracking-detail-card h2 { margin-bottom: .5rem; font-size: 1rem; }
+.tracking-detail-card p { overflow-wrap: anywhere; }
+.tracking-detail-card small { color: var(--text-light); }
+.tracking-detail-card a { display: inline-block; margin-top: .5rem; color: var(--primary-red); font-weight: 700; }
+.payment-retry-note { color: var(--primary-red); font-weight: 600; }
+@media (max-width: 600px) { .tracking-details { grid-template-columns: 1fr; } }
