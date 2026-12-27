@@ -1,0 +1,67 @@
+services:
+  - type: web
+    name: tomato-dispatch-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci
+    startCommand: npm run start:render
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-dispatch-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-dispatch-cache
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ENABLE_MOCK_PAYMENTS
+        value: "true"
+      - key: ENABLE_TEST_HOOK
+        value: "true"
+      - key: DISPATCH_RADIUS_KM
+        value: "5"
+
+  - type: keyvalue
+    name: tomato-dispatch-cache
+    plan: free
+    region: oregon
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: web
+    name: tomato-dispatch-frontend
+    runtime: static
+    rootDir: tomato-delivery-frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: build
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: REACT_APP_API_URL
+        fromService:
+          type: web
+          name: tomato-dispatch-api
+          envVarKey: RENDER_EXTERNAL_URL
+
+databases:
+  - name: tomato-dispatch-db
+    plan: free
+    region: oregon
+    databaseName: tomato_delivery
+    user: tomato_delivery
+    postgresMajorVersion: "16"

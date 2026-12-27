@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/api/server.js",
+    "start:render": "node scripts/render-start.js",
     "worker": "node src/workers/dispatch.js",
     "dev": "nodemon src/api/server.js",
     "dev:worker": "nodemon src/workers/dispatch.js",

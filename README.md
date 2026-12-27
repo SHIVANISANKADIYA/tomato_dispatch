@@ -101,6 +101,14 @@ With the Docker Compose services running, open another PowerShell window in the 
 .\scripts\windows-smoke-test.ps1
 ```
 
+## Deploy a test copy on Render
+
+The root `render.yaml` Blueprint creates a React static site, Node API, Redis-compatible Key Value service, and PostgreSQL database. The API runs the dispatch queue consumer alongside the HTTP server so the complete test stack fits Render's free web service plan.
+
+In Render, choose **New > Blueprint**, connect `SHIVANISANKADIYA/tomato_dispatch`, and use the `main` branch. When prompted, set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` (at least 12 characters). Render generates `JWT_SECRET`; the webhook uses the assessment test secret and the test actor route is enabled for this assessment deployment. Set the admin email and password in Render, not in Git.
+
+The free Render PostgreSQL database expires 30 days after creation. Free Key Value is in-memory and can lose queued/cache data after a restart. This Blueprint is intended for sharing and testing, not production. Upgrade the database and Key Value plan for persistent use. Render static sites and web services receive HTTPS URLs, which the rider phone GPS page requires.
+
 ## Notes for deployment
 
 This project is a local development baseline. Before a public deployment, add customer and operator authentication, authorization, rate limits, production secret management, real payment provider verification, monitoring, and database backups. Disable `ENABLE_TEST_HOOK` outside local development.

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import '../styles/AuthPages.css';
 
-const API_URL = (process.env.REACT_APP_API_URL || '/api').replace(/\/$/, '');
+import { API_URL } from '../api';
 
 function AdminRidersPage() {
   const { token } = useAuth();

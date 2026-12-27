@@ -5,7 +5,7 @@ import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import '../styles/CheckoutPage.css';
 
-const API_URL = (process.env.REACT_APP_API_URL || '/api').replace(/\/$/, '');
+import { API_URL } from '../api';
 const DELIVERY_FEE = 2.99;
 
 function CheckoutPage() {

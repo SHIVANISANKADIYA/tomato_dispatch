@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import '../styles/TrackingPage.css';
 
-const API_URL = (process.env.REACT_APP_API_URL || '/api').replace(/\/$/, '');
+import { API_URL } from '../api';
 
 function TrackingPage() {
   const { orderId } = useParams();
