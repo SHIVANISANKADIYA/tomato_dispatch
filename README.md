@@ -98,7 +98,7 @@ This project is a local development baseline. Before a public deployment, add cu
 
 ## Order lifecycle and support
 
-Orders move through pending (placed) ? assigned (accepted) ? ready ? picked_up ? delivered. Customer cancellation is allowed while pending; restaurant cancellation is allowed before pickup. Restaurant acceptance is blocked until a verified payment succeeds.
+Orders move through pending (placed) ? assigned (accepted) ? ready ? picked_up ? delivered. Customers can cancel an order before pickup; restaurants can cancel before pickup. Cancellation invalidates pending dispatch offers. Restaurant acceptance is blocked until a verified payment succeeds.
 
 Rider location pings are kept in Redis GEO and expire from availability after 60 seconds without a ping. Ready orders are offered to the nearest eligible rider within DISPATCH_RADIUS_KM. Each offer expires after 30 seconds, then the dispatcher tries another rider. PostgreSQL stores offers and serializes capacity reservations.
 

@@ -12,6 +12,7 @@ function TrackingPage() {
   const [riderLocation, setRiderLocation] = useState(null);
   const [eta, setEta] = useState(null);
   const [error, setError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -48,7 +49,7 @@ function TrackingPage() {
     ['initial_state', 'status_change', 'delivered', 'assigned', 'location_update', 'payment_confirmed'].forEach((name) => {
       events.addEventListener(name, updateFromEvent);
     });
-    events.onerror = () => { if (active) setError('Live tracking disconnected. Reconnecting…'); };
+    events.onerror = () => { if (active) setError('Live tracking disconnected. Reconnectingâ€¦'); };
 
     return () => {
       active = false;
@@ -122,8 +123,28 @@ function TrackingPage() {
     };
   }, [orderId]);
 
+  const canCancel = order && ['PLACED', 'ACCEPTED', 'READY'].includes(order.status);
+  const cancelOrder = async () => {
+    if (!canCancel || cancelling || !window.confirm('Cancel this order?')) return;
+    setCancelling(true);
+    try {
+      const response = await fetch(API_URL + '/orders/' + orderId + '/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ status: 'CANCELLED' }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || 'Could not cancel order');
+      setOrder(result);
+      setRiderLocation(null);
+      setEta(null);
+      setError('');
+    } catch (err) { setError(err.message); }
+    finally { setCancelling(false); }
+  };
+
   const etaText = eta ? new Date(eta).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Waiting for rider location';
-  const statusText = order ? order.status.replaceAll('_', ' ').toLowerCase() : 'Loading order…';
+  const statusText = order ? order.status.replaceAll('_', ' ').toLowerCase() : 'Loading orderâ€¦';
 
   return (
     <section className="tracking-page">
@@ -148,9 +169,11 @@ function TrackingPage() {
               <p>Latitude {Number(riderLocation.lat).toFixed(5)}, longitude {Number(riderLocation.lng).toFixed(5)}</p>
               <a href={'https://maps.google.com/?q=' + riderLocation.lat + ',' + riderLocation.lng} target="_blank" rel="noreferrer">View rider on map</a>
             </>
-          ) : <p>{order?.rider_id ? 'Waiting for the rider’s next location ping…' : 'A rider will appear here after accepting the delivery.'}</p>}
+          ) : <p>{order?.rider_id ? 'Waiting for the riderâ€™s next location pingâ€¦' : 'A rider will appear here after accepting the delivery.'}</p>}
         </section>
       </div>
+      {order?.status === 'CANCELLED' && <p className="tracking-message" role="status">This order was cancelled.</p>}
+      {canCancel && <button className="cancel-order-btn" type="button" onClick={cancelOrder} disabled={cancelling}>{cancelling ? 'Cancelling...' : 'Cancel order'}</button>}
       {order?.delivery_address && <p className="tracking-address">Delivering to: {order.delivery_address}</p>}
       <Link className="tracking-back" to="/shop">Continue shopping</Link>
     </section>

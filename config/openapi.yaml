@@ -125,6 +125,7 @@ paths:
     post:
       tags: [Orders]
       summary: Move an order to its next valid status
+      description: Customers may cancel before pickup; restaurants may cancel before pickup. Cancellation expires outstanding dispatch offers.
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: '#/components/parameters/OrderId'

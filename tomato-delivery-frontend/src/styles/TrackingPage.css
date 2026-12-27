@@ -16,3 +16,6 @@
 .tracking-detail-card a { display: inline-block; margin-top: .5rem; color: var(--primary-red); font-weight: 700; }
 .payment-retry-note { color: var(--primary-red); font-weight: 600; }
 @media (max-width: 600px) { .tracking-details { grid-template-columns: 1fr; } }
+
+.cancel-order-btn { margin-top: 1rem; padding: .75rem 1rem; color: #b42318; background: #fff; border: 1px solid #b42318; border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
+.cancel-order-btn:disabled { opacity: .6; cursor: wait; }

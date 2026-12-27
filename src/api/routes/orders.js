@@ -102,7 +102,7 @@ router.post('/orders/:id/status', authenticate(), asyncRoute(async (req, res) =>
     const current = existing.rows[0];
     if (!canAccessOrder(req.auth, current)) { await client.query('ROLLBACK'); return sendError(res, 404, 'NOT_FOUND', 'Order not found'); }
     const permitted = req.auth.role === 'admin' ||
-      (req.auth.role === 'customer' && status === 'cancelled' && current.customer_id === req.auth.actor_id && current.status === 'pending') ||
+      (req.auth.role === 'customer' && status === 'cancelled' && current.customer_id === req.auth.actor_id && ['pending', 'assigned', 'ready'].includes(current.status)) ||
       (req.auth.role === 'restaurant' && current.restaurant_id === req.auth.actor_id &&
         ((status === 'assigned' && current.status === 'pending') || (status === 'ready' && current.status === 'assigned') ||
          (status === 'cancelled' && ['pending', 'assigned'].includes(current.status)))) ||
@@ -138,7 +138,8 @@ router.post('/orders/:id/status', authenticate(), asyncRoute(async (req, res) =>
     client.release();
   }
   await redis.setEx(`order:${id}`, 86_400, JSON.stringify(order));
-  if (status === 'delivered' && order.rider_id) await redis.hDel('rider:' + order.rider_id + ':orders', id);
+  if ((status === 'delivered' || status === 'cancelled') && order.rider_id) await redis.hDel('rider:' + order.rider_id + ':orders', id);
+  if (status === 'cancelled') await db.query("UPDATE dispatch_offers SET status='expired',responded_at=NOW() WHERE order_id=$1 AND status='pending'", [id]);
   await publishSSE(id, { type: status === 'delivered' ? 'delivered' : 'status_change', order });
   return res.json(order);
 }));
