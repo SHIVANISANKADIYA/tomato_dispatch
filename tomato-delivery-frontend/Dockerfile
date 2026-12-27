@@ -1,8 +1,6 @@
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package*.json ./
-COPY .npmrc ./
-ENV npm_config_script_shell=/bin/sh
 RUN npm ci
 COPY public ./public
 COPY src ./src

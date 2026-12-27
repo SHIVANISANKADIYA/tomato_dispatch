@@ -1,143 +1,168 @@
 # Tomato Delivery Dispatch
 
-Tomato Delivery Dispatch is a local full-stack demo for ordering tomatoes and tracking a delivery. The React storefront talks to an Express API. PostgreSQL stores orders, Redis queues dispatch work and relays live status events, and a worker assigns orders to riders.
+Full stack demo: React storefront, Express API, PostgreSQL, Redis, an asynchronous dispatch worker, and Server-Sent Events tracking.
 
-## Start the full app on Windows
+## Live links
 
-Install Docker Desktop with Linux containers enabled. Create the project-root `.env` file from the example and set a private JWT secret plus admin credentials. `JWT_SECRET` must have at least 32 bytes; `ADMIN_PASSWORD` must have at least 12 characters. Keep `.env` out of Git.
+Storefront: https://tomato-dispatch-frontend.onrender.com/
+API health: https://tomato-dispatch-api.onrender.com/health
+API docs: https://tomato-dispatch-api.onrender.com/docs
+OpenAPI JSON: https://tomato-dispatch-api.onrender.com/openapi.json
+Public source: https://github.com/SHIVANISANKADIYA/tomato_dispatch
 
-```powershell
-Copy-Item config/.env.example .env
+The API root / is not a web page and returns JSON NOT_FOUND. Open the storefront link to use the app.
+
+## Feature status
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| JWT and roles | Implemented | customer, restaurant, rider, admin; self-registration is customer-only. |
+| Orders and idempotency | Implemented | Idempotency-Key required; legal transitions and pre-pickup cancellation. |
+| Rider locations | Demo implemented | Redis GEO; no ping for 60 seconds means offline. |
+| Dispatch | Implemented | Redis Streams worker, nearest eligible rider, 30-second offer, DB capacity locks. |
+| Live tracking | Implemented | SSE and location/ETA events; ETA is straight-line estimate. |
+| Payments | Mock only | Signed, idempotent webhook. No real money or cards. |
+| Support | Deterministic rules | Tool name get_order_facts; no external LLM. |
+| Race test and simulator | Included | See tests/integration and scripts. |
+| Batching, surge, rate limit | Not implemented | Outside current demo scope. |
+
+This assessment/demo deployment is not production-ready. The Render test actor hook is enabled and payments are mocked. Do not use real customer or payment data.
+
+## Windows setup
+
+Requirements: Docker Desktop with Linux containers and Docker Compose v2.
+
+~~~powershell
+Copy-Item .env.example .env
 notepad .env
-```
+~~~
 
-From PowerShell in this folder, start the full stack:
+Set JWT_SECRET to at least 32 random bytes, ADMIN_EMAIL, and a private ADMIN_PASSWORD of at least 12 characters. Generate a JWT secret with:
 
-```powershell
+~~~powershell
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+~~~
+
+Keep .env private; it is ignored by Git. The checked-in .env.example contains placeholders only.
+
+Start from the repository root:
+
+~~~powershell
 docker compose up --build
-```
+~~~
 
-Open the storefront at [http://localhost:8080](http://localhost:8080). The frontend's Nginx server proxies `/api` and `/docs` to the API, so the browser uses one origin. The API health endpoint is [http://localhost:3000/health](http://localhost:3000/health), and Swagger UI is [http://localhost:3000/docs](http://localhost:3000/docs).
+Open the storefront at http://localhost:8080. API health is http://localhost:3000/health and Swagger UI is http://localhost:3000/docs. OpenAPI JSON is http://localhost:3000/openapi.json. Nginx proxies /api and /docs to the API. Stop with Ctrl+C or docker compose down. To also remove local database data, use docker compose down -v.
 
-To stop the stack, press `Ctrl+C` or run `docker compose down` in another PowerShell window. To remove the local PostgreSQL volume and its data too, run `docker compose down -v`.
+For the React development server, keep API and dependencies in Docker, then open another PowerShell window:
 
-## Run the frontend in development mode
-
-Keep the API, PostgreSQL, Redis, and dispatch worker running with Docker Compose. In a second PowerShell window, run:
-
-```powershell
-cd C:\Users\shiva\projects\tomato-delivery-dispatch\tomato-delivery-frontend
-npm install
+~~~powershell
+cd tomato-delivery-frontend
+npm ci
 $env:PORT = '3001'
 npm start
-```
+~~~
 
-Open [http://localhost:3001](http://localhost:3001). React proxies `/api` requests to the backend at `http://localhost:3000`, so the frontend does not need a separate `.env` file. Keep backend secrets and admin settings in the project-root `.env` file beside `docker-compose.yml`. The frontend-local `.npmrc` selects PowerShell for npm scripts on Windows. The frontend Docker build overrides this to `/bin/sh`.
+Open http://localhost:3001. React proxies /api to http://localhost:3000.
 
-## Project layout
+## Test logins
 
-```text
-tomato-delivery-dispatch/
-├── config/                    API environment example and OpenAPI specification
-├── database/init/             PostgreSQL schema
-├── docker/                    Node API image
-├── docs/                      API reference and contribution notes
-├── scripts/                   Windows API smoke flow
-├── src/api/                   Express API, database and Redis modules
-├── src/realtime/              Server-Sent Events relay
-├── src/workers/               Dispatch worker
-├── tests/                     Backend test fixtures and test folders
-├── tomato-delivery-frontend/  React storefront and Nginx image
-└── docker-compose.yml         PostgreSQL, Redis, API, worker, and frontend
-```
+There are no shared hard-coded passwords in the repository.
 
-The repository also retains the earlier Python implementation in `app/` with its dependency files and `start.sh`. The Docker Compose app and the storefront documented here use the Node.js backend in `src/`.
+- Customer: create through /register or POST /api/auth/register; password must be 12+ characters.
+- Local admin: use ADMIN_EMAIL and ADMIN_PASSWORD from your ignored .env.
+- Render admin: use the private values you entered in Render. They are not in Git.
+- Rider: an admin creates the account at /admin/riders. The temporary password is shown once.
+- Test actors: POST /api/eval/actors returns role JWTs only when ENABLE_TEST_HOOK=true. This is enabled for the assessment deployment and must be disabled for production.
 
-## Frontend and API flow
-
-1. Create a customer account from **Sign up**, or sign in from **Sign in**. Registration issues a 24-hour JWT.
-2. Browse the sample tomato catalog and add items to the browser's local cart.
-3. Enter delivery details and submit the demo checkout.
-4. The checkout calls `POST /api/eval/actors` to create local demo restaurant and rider records, then calls `POST /api/orders` with the signed-in customer JWT and an `Idempotency-Key`.
-5. PostgreSQL commits the order and an outbox event. The dispatch worker reads the event from Redis Streams and creates rider offers.
-6. The tracking page fetches the customer's order with its JWT and listens to `GET /api/orders/:id/track` using Server-Sent Events.
-
-Checkout is a demo: it creates a dispatch order and does not process a real payment. It uses a fixed sample coordinate for delivery. Do not expose the test actor endpoint or local secrets in a public deployment.
-
-## Registering and using a real rider
-
-1. Sign in with the admin email and password configured in `.env`.
-2. Open `http://localhost:8080/admin/riders`, choose an existing restaurant, and enter the rider's name, email, and phone number.
-3. Copy the generated temporary password and share it with the rider privately. The app shows it only once.
-4. The rider signs in at `http://localhost:8080/login` on their phone. They are sent to `/rider`, tap **Start sharing location**, and allow GPS access.
-5. Keep the page open during deliveries. The phone's coordinates are sent to the authenticated rider location API; order tracking receives updates over SSE.
-
-Phone number is contact information; the rider signs in with email and the temporary password. Browser GPS requires HTTPS (localhost is allowed), permission, and an active page. Background and battery settings can pause updates. The admin screen requires at least one restaurant record.
+A fresh database has no restaurant seed. The assessment test actor endpoint can create demo restaurants, customers, and riders.
 
 ## API routes
 
-- `POST /api/auth/register` — self-register a customer and receive a JWT.
-- `POST /api/auth/login` — verify credentials and receive a JWT.
-- `GET /api/auth/me` — return the authenticated account and role.
-- `POST /api/orders` — create an order as the authenticated customer; requires `Idempotency-Key`.
-- `GET /api/orders/:id` — retrieve an order as its customer, restaurant, assigned rider, or admin.
-- `POST /api/orders/:id/status` — request a status transition allowed for the authenticated role.
-- `GET /api/orders/:id/track` — stream updates for an accessible order; EventSource uses the `token` query parameter.
-- `POST /api/riders/:id/location` — update the signed-in rider's location.
-- `GET /api/riders/:id/offers` — list the signed-in rider's pending offers.
-- `POST /api/riders/:id/offers/:offerId/accept` — accept an offer as that rider.
-- `POST /api/payments/webhook` — accept a signed payment event.
-- `POST /api/eval/actors` — create local demo actors when `ENABLE_TEST_HOOK=true`.
+Swagger UI is at /docs; OpenAPI source is config/openapi.yaml. Protected routes need Authorization: Bearer <JWT>. Error body is consistently {"error":{"code":"...","message":"..."}}.
 
-Protected API routes require `Authorization: Bearer <JWT>`. Customer self-registration is public; it cannot create restaurant, rider, or admin accounts. Local demo actors receive role-scoped JWTs from the test-only actor endpoint. The admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD` at API startup.
+| Method | Path |
+| --- | --- |
+| POST | /api/auth/register |
+| POST | /api/auth/login |
+| GET | /api/auth/me |
+| POST | /api/orders |
+| POST | /api/orders/:id/status |
+| GET | /api/orders/:id |
+| GET | /api/orders/:id/track |
+| POST | /api/riders/:id/location |
+| GET | /api/riders/:id/offers |
+| POST | /api/riders/:id/offers/:offerId/accept |
+| POST | /api/payments/webhook |
+| POST | /api/payments/mock/charge |
+| POST | /api/support/ask |
+| GET | /api/support/delays |
+| POST | /api/support/orders/:id/classify-delay |
+| POST | /api/eval/actors |
 
-See [docs/API.md](docs/API.md) for request details and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for repository guidance. The machine-readable OpenAPI spec is in `config/openapi.yaml`.
+POST /api/orders requires Idempotency-Key. Prices and total are integer cents. API order statuses are PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED. Restaurant acceptance requires successful payment. Customers may cancel before pickup; restaurants may cancel before READY.
 
-## Local backend smoke flow
+The support route calls the database facts tool by the exact name get_order_facts. It reads real order and fresh rider-location data. Current answers and delay classification use deterministic rules, not an external LLM.
 
-With the Docker Compose services running, open another PowerShell window in the project root and run:
+GET /api/orders/:id/track is SSE. It sends initial_state plus assignment, status, location, and delivery events. Browser EventSource uses a JWT token query parameter because it cannot set Authorization. Do not share tracking URLs because they contain an access token.
 
-```powershell
-.\scripts\windows-smoke-test.ps1
-```
+Webhook header format: X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>. Requests older than five minutes fail. Event IDs are processed idempotently.
 
-## Deploy a test copy on Render
+The automated assessment contract uses these exact payload fields:
 
-The root `render.yaml` Blueprint creates a React static site, Node API, Redis-compatible Key Value service, and PostgreSQL database. The API runs the dispatch queue consumer alongside the HTTP server so the complete test stack fits Render's free web service plan.
+~~~json
+{
+  "riders": 1,
+  "restaurants": 1,
+  "customers": 1,
+  "near": {"lat": 40.7128, "lng": -74.006},
+  "rider_capacity": 2
+}
+~~~
 
-In Render, choose **New > Blueprint**, connect `SHIVANISANKADIYA/tomato_dispatch`, and use the `main` branch. When prompted, set `ADMIN_EMAIL` and a strong `ADMIN_PASSWORD` (at least 12 characters). Render generates `JWT_SECRET`; the webhook uses the assessment test secret and the test actor route is enabled for this assessment deployment. Set the admin email and password in Render, not in Git.
+POST /api/eval/actors returns riders, restaurants, and customers arrays. Each rider has id, token, and capacity; each restaurant and customer has id and token. GET /api/riders/:id/offers returns {"offers":[{"offer_id":"...","order_id":"..."}]}. Order responses include id, status, and total.
 
-The free Render PostgreSQL database expires 30 days after creation. Free Key Value is in-memory and can lose queued/cache data after a restart. This Blueprint is intended for sharing and testing, not production. Upgrade the database and Key Value plan for persistent use. Render static sites and web services receive HTTPS URLs, which the rider phone GPS page requires.
+The payment event body is {"id":"event-id","type":"payment.succeeded","data":{"order_id":"UUID","amount":1500}}. Sign the exact raw JSON bytes as described above. The required tool name for order facts remains get_order_facts.
 
-## Notes for deployment
+## Verification
 
-This project is a local development baseline. Before a public deployment, add customer and operator authentication, authorization, rate limits, production secret management, real payment provider verification, monitoring, and database backups. Disable `ENABLE_TEST_HOOK` outside local development.
+Start Docker Compose first, then from the repository root:
 
+~~~powershell
+node --test tests/integration/dispatch-races.test.js
+python scripts/simulate.py --orders 4 --riders 2 --duration 2
+python scripts/simulate.py
+~~~
 
-## Order lifecycle and support
+The simulator defaults to 200 orders and 100 moving riders. Local runs are not a production capacity certification.
 
-Orders move through pending (placed) ? assigned (accepted) ? ready ? picked_up ? delivered. Customers can cancel an order before pickup; restaurants can cancel before pickup. Cancellation invalidates pending dispatch offers. Restaurant acceptance is blocked until a verified payment succeeds.
+## Render
 
-Rider location pings are kept in Redis GEO and expire from availability after 60 seconds without a ping. Ready orders are offered to the nearest eligible rider within DISPATCH_RADIUS_KM. Each offer expires after 30 seconds, then the dispatcher tries another rider. PostgreSQL stores offers and serializes capacity reservations.
+render.yaml describes a static frontend, API web service, Redis-compatible Key Value, and PostgreSQL database. Both app services deploy from the public GitHub main branch after pushes. Check each Render Deploys page and wait for Live. The frontend gets the API URL from Render.
 
-Authenticated clients can subscribe at /api/orders/{id}/track; status and rider-location events include a recalculated ETA when a rider is assigned. POST /api/support/ask answers using a database order-facts tool and only reports fields present in the order. Admins can query /api/support/delays and store a classification with /api/support/orders/{id}/classify-delay.
+Render generates JWT_SECRET. Enter ADMIN_EMAIL and ADMIN_PASSWORD privately in Render. The Blueprint sets the assessment webhook test value and enables test actors and mock payments. Free Render services may sleep and database/cache persistence is limited; check current plan terms. This is for sharing and testing, not production.
 
-Set WEBHOOK_SECRET (or PAYMENT_WEBHOOK_SECRET) to the same secret used by the mock payment sender. Payment webhook bodies must include the order total in integer cents, and signatures cover the exact raw request bytes.
+## Structure
 
+~~~text
+ARCHITECTURE.md             design, data model, trade-offs
+config/openapi.yaml         OpenAPI specification
+database/init               base PostgreSQL schema
+database/migrations         account, dispatch, support changes
+docker                      API image
+docs/API.md                 API quick reference
+scripts                     smoke flow, simulator, Render process runner
+src/api                     API routes, auth, database, Redis
+src/realtime                SSE gateway
+src/workers                 dispatch worker
+tests/integration           dispatch race test
+tomato-delivery-frontend    React storefront and Nginx image
+docker-compose.yml          local services
+render.yaml                 Render Blueprint
+.env.example                local environment template
+~~~
 
-## Dispatch integration verification
+The repository also has an older Python implementation in app/. The deployed app and current Compose stack use the Node API in src/.
 
-Start the Compose stack with docker compose up -d --build, then run the race integration test with npm run test:integration. It uses the local ENABLE_TEST_HOOK endpoint to create isolated actors, races idempotent order creation, fills two riders to capacity, and retries concurrent offer acceptance.
+## AI usage log
 
-The 200-order / 100-rider simulator targets the Node API on port 3000 by default:
-
-    python scripts/simulate.py
-
-Use python scripts/simulate.py --orders 4 --riders 2 --duration 2 for a short run. The simulator uses the local Compose webhook secret by default; set WEBHOOK_SECRET if the API is configured with another value.
-
-
-## Frontend payment and tracking
-
-The checkout page uses the authenticated local mock payment provider at POST /api/payments/mock/charge. The provider signs and sends the existing payment webhook; it does not collect card details or charge real money. Set ENABLE_MOCK_PAYMENTS=true to enable this local demo route.
-
-The tracking page listens for initial state, status, assignment, and location_update SSE events. It renders the rider coordinates, a map link, last ping time, and the latest ETA. Rider clients must post location pings regularly for the coordinates and ETA to move.
+OpenAI Codex/ChatGPT assisted with implementation, debugging, and deployment configuration.
